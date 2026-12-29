@@ -1,0 +1,61 @@
+# ==============================================================================
+# ALTRON v15.0 Module 69: INT8 Quantized KV-Cache (2x RTX 3050 Context) & sm_86 Check
+# Tier-2 Upgrade #1: Cuts KV-cache VRAM 2x vs FP16 + verifies Ampere sm_86 PTX
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_heap.altr";
+
+# Quantizes a block of N Q16 values into signed INT8 (-127..127) + returns scale_q16
+fn kv8_quantize_block(src_q16, dst_i8, n: int) -> int {
+    let max_abs = 1;
+    for (let i = 0; i < n; i += 1) {
+        let v = mem_get64(src_q16, i);
+        if (v < 0) { v = 0 - v; }
+        if (v > max_abs) { max_abs = v; }
+    }
+    let scale = (max_abs + 126) / 127;
+    if (scale < 1) { scale = 1; }
+    for (let i = 0; i < n; i += 1) {
+        let v = mem_get64(src_q16, i);
+        let q = v / scale;
+        if (q > 127) { q = 127; }
+        if (q < -127) { q = -127; }
+        mem_set8(dst_i8, i, q & 255);
+    }
+    return scale;
+}
+
+# Dequantizes a signed INT8 block back to Q16 values using block scale
+fn kv8_dequantize_block(src_i8, dst_q16, n: int, scale: int) -> int {
+    for (let i = 0; i < n; i += 1) {
+        let raw = mem_get8(src_i8, i) & 255;
+        let q = raw;
+        if (q >= 128) { q = q - 256; }
+        mem_set64(dst_q16, i, q * scale);
+    }
+    return n;
+}
+
+# Computes exact KV-cache byte savings: FP16 (2 B/elem) vs INT8 (1 B/elem + 4 B scale / 32 elems)
+fn kv8_bytes_for_elems(total_elems: int) -> int {
+    let blocks = (total_elems + 31) / 32;
+    return total_elems + (blocks * 4);
+}
+
+# Verifies that a PTX kernel file targets Ampere sm_86 (RTX 3050 native FP32/Tensor)
+fn ptx_verify_ampere_sm86(os_heap, ptx_path: str) -> int {
+    let buf = heap_alloc(os_heap, 4096);
+    if (buf == 0) { return 0; }
+    let n = file_read(ptx_path, buf, 4095);
+    if (n <= 0) { return 0; }
+    # Scan for "sm_86"
+    for (let i = 0; i + 4 < n; i += 1) {
+        if ((mem_get8(buf, i) & 255) == 115 && (mem_get8(buf, i + 1) & 255) == 109 &&
+            (mem_get8(buf, i + 2) & 255) == 95 && (mem_get8(buf, i + 3) & 255) == 56 &&
+            (mem_get8(buf, i + 4) & 255) == 54) {
+            return 1;
+        }
+    }
+    return 0;
+}

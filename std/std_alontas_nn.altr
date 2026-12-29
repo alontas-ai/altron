@@ -1,0 +1,232 @@
+# ==============================================================================
+# ALTRON v14.1 Module 50: Pure-ALTRON Neural Network + On-Device Backprop Trainer
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# 0% Python / 0% PyTorch / 0% C++ — 100% Pure ALTRON Q12 Fixed-Point MLP + .altrm
+# Architecture: 64-dim Char-Trigram Hash -> 24-dim ReLU Hidden -> 8 Intent Classes
+# ==============================================================================
+
+import "std_heap.altr";
+import "std_rand.altr";
+
+fn _nn_lower(c: int) -> int {
+    if (c >= 65 && c <= 90) { return c + 32; }
+    return c;
+}
+
+# Extract 64-dim normalized Q12 feature vector from text (unigrams + bigrams + trigrams)
+fn nn_featurize(text, tlen: int, feat_out) {
+    for (let i = 0; i < 64; i += 1) { mem_set64(feat_out, i, 0); }
+    if (tlen <= 0) { return; }
+    let total = 0;
+    for (let i = 0; i < tlen; i += 1) {
+        let c0 = _nn_lower(mem_get8(text, i) & 255);
+        if (c0 >= 97 && c0 <= 122) {
+            let h1 = (c0 * 31) & 63;
+            mem_set64(feat_out, h1, mem_get64(feat_out, h1) + 4096);
+            total = total + 1;
+            if (i + 1 < tlen) {
+                let c1 = _nn_lower(mem_get8(text, i + 1) & 255);
+                let h2 = ((c0 * 37 + c1 * 17) ^ 29) & 63;
+                mem_set64(feat_out, h2, mem_get64(feat_out, h2) + 4096);
+                total = total + 1;
+            }
+            if (i + 2 < tlen) {
+                let c1 = _nn_lower(mem_get8(text, i + 1) & 255);
+                let c2 = _nn_lower(mem_get8(text, i + 2) & 255);
+                let h3 = ((c0 * 53 + c1 * 23 + c2 * 7) ^ 43) & 63;
+                mem_set64(feat_out, h3, mem_get64(feat_out, h3) + 6144);
+                total = total + 1;
+            }
+        }
+    }
+    if (total > 0) {
+        for (let i = 0; i < 64; i += 1) {
+            let v = mem_get64(feat_out, i);
+            if (v > 0) {
+                # Scale to keep activations well-conditioned in Q12
+                let nv = (v * 8) / total;
+                if (nv > 4096) { nv = 4096; }
+                mem_set64(feat_out, i, nv);
+            }
+        }
+    }
+}
+
+# Model layout in OS heap:
+# desc[0]=W1 (64*24*8), desc[1]=b1 (24*8), desc[2]=W2 (24*8*8), desc[3]=b2 (8*8)
+# desc[4]=h_act (24*8), desc[5]=out (8*8), desc[6]=dh (24*8), desc[7]=do (8*8)
+fn nn_create(os_heap, rng_st) -> int {
+    let m = alloc(64);
+    let w1 = heap_alloc(os_heap, 64 * 24 * 8);
+    let b1 = heap_alloc(os_heap, 24 * 8);
+    let w2 = heap_alloc(os_heap, 24 * 8 * 8);
+    let b2 = heap_alloc(os_heap, 8 * 8);
+    let h1 = heap_alloc(os_heap, 24 * 8);
+    let o1 = heap_alloc(os_heap, 8 * 8);
+    let dh = heap_alloc(os_heap, 24 * 8);
+    let d2 = heap_alloc(os_heap, 8 * 8);
+    mem_set64(m, 0, w1); mem_set64(m, 1, b1);
+    mem_set64(m, 2, w2); mem_set64(m, 3, b2);
+    mem_set64(m, 4, h1); mem_set64(m, 5, o1);
+    mem_set64(m, 6, dh); mem_set64(m, 7, d2);
+
+    # Deterministic small random init in [-256..+255] Q12
+    for (let i = 0; i < 64 * 24; i += 1) {
+        mem_set64(w1, i, rng_range(rng_st, 512) - 256);
+    }
+    for (let i = 0; i < 24; i += 1) { mem_set64(b1, i, 0); }
+    for (let i = 0; i < 24 * 8; i += 1) {
+        mem_set64(w2, i, rng_range(rng_st, 512) - 256);
+    }
+    for (let i = 0; i < 8; i += 1) { mem_set64(b2, i, 0); }
+    return m;
+}
+
+# Forward pass -> writes 8 class scores in Q12 to desc[5], returns argmax class [0..7]
+fn nn_forward(m, feat) -> int {
+    let w1 = mem_get64(m, 0);
+    let b1 = mem_get64(m, 1);
+    let w2 = mem_get64(m, 2);
+    let b2 = mem_get64(m, 3);
+    let h1 = mem_get64(m, 4);
+    let o1 = mem_get64(m, 5);
+
+    # Layer 1: h = ReLU(feat * W1 + b1)
+    for (let j = 0; j < 24; j += 1) {
+        let acc = mem_get64(b1, j);
+        let base_j = j * 64;
+        for (let i = 0; i < 64; i += 1) {
+            let x = mem_get64(feat, i);
+            if (x != 0) {
+                acc = acc + (x * mem_get64(w1, base_j + i)) / 4096;
+            }
+        }
+        if (acc < 0) { acc = 0; }
+        mem_set64(h1, j, acc);
+    }
+
+    # Layer 2: out = h * W2 + b2
+    let best_c = 0;
+    let best_v = 0 - 999999999;
+    for (let c = 0; c < 8; c += 1) {
+        let acc = mem_get64(b2, c);
+        let base_c = c * 24;
+        for (let j = 0; j < 24; j += 1) {
+            let hv = mem_get64(h1, j);
+            if (hv != 0) {
+                acc = acc + (hv * mem_get64(w2, base_c + j)) / 4096;
+            }
+        }
+        mem_set64(o1, c, acc);
+        if (acc > best_v) {
+            best_v = acc;
+            best_c = c;
+        }
+    }
+    return best_c;
+}
+
+# One SGD Backpropagation step (MSE vs one-hot Q12 target=4096). Returns squared error sum.
+fn nn_train_step(m, feat, target_cls: int, lr_shift: int) -> int {
+    nn_forward(m, feat);
+    let w1 = mem_get64(m, 0);
+    let b1 = mem_get64(m, 1);
+    let w2 = mem_get64(m, 2);
+    let b2 = mem_get64(m, 3);
+    let h1 = mem_get64(m, 4);
+    let o1 = mem_get64(m, 5);
+    let dh = mem_get64(m, 6);
+    let d2 = mem_get64(m, 7);
+
+    # Output gradient: err = out[c] - target[c]
+    let loss = 0;
+    for (let c = 0; c < 8; c += 1) {
+        let tgt = 0;
+        if (c == target_cls) { tgt = 4096; }
+        let err = mem_get64(o1, c) - tgt;
+        if (err > 8192) { err = 8192; }
+        if (err < (0 - 8192)) { err = 0 - 8192; }
+        mem_set64(d2, c, err);
+        loss = loss + (err * err) / 4096;
+    }
+
+    # Backprop to hidden layer: dh[j] = sum_c(d2[c] * W2[c,j]) * ReLU'(h1[j])
+    for (let j = 0; j < 24; j += 1) {
+        let hv = mem_get64(h1, j);
+        if (hv <= 0) {
+            mem_set64(dh, j, 0);
+        } else {
+            let g = 0;
+            for (let c = 0; c < 8; c += 1) {
+                g = g + (mem_get64(d2, c) * mem_get64(w2, c * 24 + j)) / 4096;
+            }
+            mem_set64(dh, j, g);
+        }
+    }
+
+    # Update W2, b2
+    for (let c = 0; c < 8; c += 1) {
+        let ec = mem_get64(d2, c);
+        mem_set64(b2, c, mem_get64(b2, c) - (ec >> lr_shift));
+        let base_c = c * 24;
+        for (let j = 0; j < 24; j += 1) {
+            let hv = mem_get64(h1, j);
+            if (hv != 0) {
+                let grad = (ec * hv) / 4096;
+                mem_set64(w2, base_c + j, mem_get64(w2, base_c + j) - (grad >> lr_shift));
+            }
+        }
+    }
+
+    # Update W1, b1
+    for (let j = 0; j < 24; j += 1) {
+        let gj = mem_get64(dh, j);
+        if (gj != 0) {
+            mem_set64(b1, j, mem_get64(b1, j) - (gj >> lr_shift));
+            let base_j = j * 64;
+            for (let i = 0; i < 64; i += 1) {
+                let x = mem_get64(feat, i);
+                if (x != 0) {
+                    let grad = (gj * x) / 4096;
+                    mem_set64(w1, base_j + i, mem_get64(w1, base_j + i) - (grad >> lr_shift));
+                }
+            }
+        }
+    }
+    return loss;
+}
+
+# Save trained model to proprietary .altrm binary format (magic "ALTRM100" + 1760 int64 weights)
+fn nn_save_altrm(os_heap, m, path) -> int {
+    let total_w = 64 * 24 + 24 + 24 * 8 + 8; # 1760 weights
+    let sz = 16 + total_w * 8;               # 14096 bytes
+    let buf = heap_alloc(os_heap, sz);
+    if (buf == 0) { return 0; }
+    # Magic "ALTRM100"
+    mem_set8(buf, 0, 65); mem_set8(buf, 1, 76); mem_set8(buf, 2, 84); mem_set8(buf, 3, 82);
+    mem_set8(buf, 4, 77); mem_set8(buf, 5, 49); mem_set8(buf, 6, 48); mem_set8(buf, 7, 48);
+    mem_set64(buf, 1, total_w);
+    let dst = buf + 16;
+    mem_copy(dst, mem_get64(m, 0), 64 * 24 * 8);
+    mem_copy(dst + 64 * 24 * 8, mem_get64(m, 1), 24 * 8);
+    mem_copy(dst + (64 * 24 + 24) * 8, mem_get64(m, 2), 24 * 8 * 8);
+    mem_copy(dst + (64 * 24 + 24 + 24 * 8) * 8, mem_get64(m, 3), 8 * 8);
+    file_write(path, buf, sz);
+    return sz;
+}
+
+# Load .altrm binary weights into model m -> returns 1 on success
+fn nn_load_altrm(os_heap, m, path) -> int {
+    let sz = 14096;
+    let buf = heap_alloc(os_heap, sz);
+    if (buf == 0) { return 0; }
+    let rd = file_read(path, buf, sz);
+    if (rd != sz) { return 0; }
+    if (mem_get8(buf, 0) != 65 || mem_get8(buf, 4) != 77) { return 0; }
+    let src = buf + 16;
+    mem_copy(mem_get64(m, 0), src, 64 * 24 * 8);
+    mem_copy(mem_get64(m, 1), src + 64 * 24 * 8, 24 * 8);
+    mem_copy(mem_get64(m, 2), src + (64 * 24 + 24) * 8, 24 * 8 * 8);
+    mem_copy(mem_get64(m, 3), src + (64 * 24 + 24 + 24 * 8) * 8, 8 * 8);
+    return 1;
+}

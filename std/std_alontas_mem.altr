@@ -1,0 +1,54 @@
+# ==============================================================================
+# ALTRON v14.1 Module 51: Alontas Persistent Local Memory Store (alontas_memory.db)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_heap.altr";
+
+# Appends one line. Returns the new file size, or 0 (file untouched) if it would not fit in 64 KB
+fn amem_append(os_heap, path, text, tlen: int) -> int {
+    let cap = 65536;
+    let buf = heap_alloc(os_heap, cap);
+    if (buf == 0) { return 0; }
+    # Read up to the full cap: a shorter read would silently cut the end off the file
+    let cur = file_read(path, buf, cap);
+    if (cur < 0) { cur = 0; }
+    let nsz = 0;
+    if (cur + tlen + 1 < cap) {
+        mem_copy(buf + cur, text, tlen);
+        mem_set8(buf, cur + tlen, 10);
+        nsz = cur + tlen + 1;
+        file_write(path, buf, nsz);
+    }
+    heap_free(os_heap, buf, cap);
+    return nsz;
+}
+
+fn amem_count_lines(os_heap, path) -> int {
+    let buf = heap_alloc(os_heap, 65536);
+    if (buf == 0) { return 0; }
+    let n = file_read(path, buf, 65535);
+    if (n <= 0) { heap_free(os_heap, buf, 65536); return 0; }
+    let lines = 0;
+    for (let i = 0; i < n; i += 1) {
+        if ((mem_get8(buf, i) & 255) == 10) { lines = lines + 1; }
+    }
+    heap_free(os_heap, buf, 65536);
+    return lines;
+}
+
+fn amem_print_all(os_heap, path) -> int {
+    let buf = heap_alloc(os_heap, 65536);
+    if (buf == 0) { return 0; }
+    let n = file_read(path, buf, 65535);
+    if (n <= 0) {
+        print_str("  [MEMORY] Abhi koi saved fact nahi hai. Type: remember <fact>\n");
+        heap_free(os_heap, buf, 65536);
+        return 0;
+    }
+    mem_set8(buf, n, 0);
+    print_str("  [ALONTAS MEMORY DB]:\n");
+    print_str(buf);
+    heap_free(os_heap, buf, 65536);
+    return n;
+}

@@ -1,0 +1,61 @@
+# ==============================================================================
+# ALTRON v18.0 Module 82: Hardware CSPRNG + Constant-Time + Volatile Zero-Wipe
+# Uses Windows bcrypt.dll BCryptGenRandom(BCRYPT_USE_SYSTEM_PREFERRED_RNG=2).
+# STRICT POLICY: Zero XorShift / std_rand / RDTSC fallback — hard fail on error.
+# Includes branchless ct_mem_eq(), VirtualLock/Unlock, and volatile zero-wipe.
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# Returns 0 on NTSTATUS STATUS_SUCCESS; non-zero error code otherwise (NEVER falls back!)
+fn csprng_fill(buf: int, nbytes: int) -> int {
+    if (buf == 0 || nbytes <= 0) { return 0 - 1; }
+    let hb = ffi_load("bcrypt.dll");
+    if (hb == 0) { return 0 - 2; }
+    let fn_rng = ffi_sym(hb, "BCryptGenRandom");
+    if (fn_rng == 0) { return 0 - 3; }
+    # BCryptGenRandom(NULL, pbBuffer, cbBuffer, BCRYPT_USE_SYSTEM_PREFERRED_RNG=0x2)
+    let status = ffi_call4(fn_rng, 0, buf, nbytes, 2);
+    if (status != 0) { return status; }
+    return 0;
+}
+
+# Strict Constant-Time Memory Comparison (branchless XOR-accumulate, ZERO early exit!)
+# Returns 1 if equal, 0 if unequal
+fn ct_mem_eq(a: int, b: int, nbytes: int) -> int {
+    let diff = 0;
+    for (let i = 0; i < nbytes; i += 1) {
+        let xa = mem_get8(a, i) & 255;
+        let xb = mem_get8(b, i) & 255;
+        diff = diff | (xa ^ xb);
+    }
+    if (diff == 0) { return 1; }
+    return 0;
+}
+
+# Volatile Byte-by-Byte Zero-Wipe (returns checksum of wiped bytes so DCE cannot elide)
+fn mem_zero_wipe(ptr: int, nbytes: int) -> int {
+    if (ptr == 0 || nbytes <= 0) { return 0; }
+    let acc = 0;
+    for (let i = 0; i < nbytes; i += 1) {
+        mem_set8(ptr, i, 0);
+        acc = acc | (mem_get8(ptr, i) & 255);
+    }
+    return acc;
+}
+
+# Pin sensitive key/plaintext memory in physical RAM (prevents swapfile leakage)
+fn mem_pin_lock(ptr: int, nbytes: int) -> int {
+    let hk = ffi_load("kernel32.dll");
+    if (hk == 0) { return 0; }
+    let fn_vl = ffi_sym(hk, "VirtualLock");
+    if (fn_vl == 0) { return 0; }
+    return ffi_call2(fn_vl, ptr, nbytes);
+}
+
+fn mem_pin_unlock(ptr: int, nbytes: int) -> int {
+    let hk = ffi_load("kernel32.dll");
+    if (hk == 0) { return 0; }
+    let fn_vu = ffi_sym(hk, "VirtualUnlock");
+    if (fn_vu == 0) { return 0; }
+    return ffi_call2(fn_vu, ptr, nbytes);
+}

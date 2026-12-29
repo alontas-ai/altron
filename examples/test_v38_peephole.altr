@@ -1,0 +1,25 @@
+struct Vec { a, b, c }
+fn compute(x, y, z) {
+let s = x + y + z;
+let v = alloc(24);
+v.a = s;
+v.b = s * 2;
+v.c = s * 3;
+let r = 0;
+switch (x) {
+case 1: r = v.a + v.b; break;
+case 2: r = v.b + v.c; break;
+case 10: r = v.a + v.b + v.c; break;
+}
+return r;
+}
+fn main() {
+let r1 = compute(1, 2, 3);
+let r2 = compute(10, 5, 5);
+let zc = '\0';
+print_str("R1="); print_int(r1);
+print_str(" R2="); print_int(r2);
+print_str(" ZC="); print_int(zc);
+print_str("\n");
+return 0;
+}

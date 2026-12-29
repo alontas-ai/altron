@@ -1,0 +1,50 @@
+# ============================================================================
+# ALTRON-LANG v5.1 STANDARD LIBRARY: std_safe.altr
+# Bounds-checked memory, zero-divide guards, clamping & runtime invariants.
+# 100% Pure ALTRON v5.1 (0% Python, 0% C++, 0% External Libs)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ============================================================================
+
+fn safe_div(a: int, b: int, fallback: int) -> int {
+    if (b == 0) { return fallback; }
+    return a / b;
+}
+
+fn safe_mod(a: int, b: int, fallback: int) -> int {
+    if (b == 0) { return fallback; }
+    return a % b;
+}
+
+fn safe_get64(base, idx: int, max_len: int, fallback: int) -> int {
+    if (base == 0) { return fallback; }
+    if ((idx < 0) || (idx >= max_len)) { return fallback; }
+    return mem_get64(base, idx);
+}
+
+fn safe_set64(base, idx: int, max_len: int, val: int) -> int {
+    if (base == 0) { return 0; }
+    if ((idx < 0) || (idx >= max_len)) { return 0; }
+    mem_set64(base, idx, val);
+    return 1;
+}
+
+fn safe_clamp(v: int, lo: int, hi: int) -> int {
+    if (v < lo) { return lo; }
+    if (v > hi) { return hi; }
+    return v;
+}
+
+fn safe_nonnull(ptr: int, fallback: int) -> int {
+    if (ptr == 0) { return fallback; }
+    return ptr;
+}
+
+fn safe_assert(cond: int, err_code: int) -> int {
+    if (cond == 0) {
+        print_str("[ALTRON SAFE ASSERT FAIL] Code=");
+        print_int(err_code);
+        print_str("\r\n");
+        return 0;
+    }
+    return 1;
+}

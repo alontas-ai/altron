@@ -1,0 +1,46 @@
+# ==============================================================================
+# ALTRON v14.0 Module 68: VirtualAlloc Unlimited Compiler Scratch Buffer Manager
+# Fix #6: Breaks 131 KB single-buffer & 2 MB static .rdata BSS ceiling
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_heap.altr";
+
+# Allocates a large compiler buffer (e.g., 1 MB - 16 MB) via Win32 VirtualAlloc (std_heap)
+# Descriptor layout (4 int64 slots): [0]=base_ptr, [1]=cap_bytes, [2]=used_bytes, [3]=peak_bytes
+fn biga_create(os_heap, cap_bytes: int) -> int {
+    let d = heap_alloc(os_heap, 64);
+    if (d == 0) { return 0; }
+    let buf = heap_alloc(os_heap, cap_bytes);
+    if (buf == 0) { return 0; }
+    mem_set64(d, 0, buf);
+    mem_set64(d, 1, cap_bytes);
+    mem_set64(d, 2, 0);
+    mem_set64(d, 3, 0);
+    return d;
+}
+
+# Bump-allocates nbytes (8-byte aligned) inside the unlimited VirtualAlloc arena
+fn biga_push(d, nbytes: int) -> int {
+    if (d == 0 || nbytes <= 0) { return 0; }
+    let aligned = (nbytes + 7) & (-8);
+    let base = mem_get64(d, 0);
+    let cap  = mem_get64(d, 1);
+    let used = mem_get64(d, 2);
+    if (used + aligned > cap) { return 0; }
+    let ptr = base + used;
+    let nu = used + aligned;
+    mem_set64(d, 2, nu);
+    if (nu > mem_get64(d, 3)) { mem_set64(d, 3, nu); }
+    return ptr;
+}
+
+fn biga_reset(d) -> int {
+    if (d == 0) { return 0; }
+    mem_set64(d, 2, 0);
+    return 1;
+}
+
+fn biga_capacity(d) -> int { return mem_get64(d, 1); }
+fn biga_used(d) -> int { return mem_get64(d, 2); }
+fn biga_peak(d) -> int { return mem_get64(d, 3); }

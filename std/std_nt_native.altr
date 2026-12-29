@@ -1,0 +1,56 @@
+# ==============================================================================
+# ALTRON v13.0 Module 41: Windows NT Native Kernel Boundary (ntdll.dll)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Direct ntdll.dll native API below KERNEL32.dll (NtAllocateVirtualMemory, etc.)
+# ==============================================================================
+
+fn nt_init(nt_st) -> int {
+    mem_set64(nt_st, 0, 0);
+    let hnt = ffi_load("ntdll.dll");
+    if (hnt == 0) { return 0; }
+    mem_set64(nt_st, 1, ffi_sym(hnt, "NtAllocateVirtualMemory"));
+    mem_set64(nt_st, 2, ffi_sym(hnt, "NtFreeVirtualMemory"));
+    mem_set64(nt_st, 3, ffi_sym(hnt, "NtQuerySystemInformation"));
+    mem_set64(nt_st, 4, ffi_sym(hnt, "NtDelayExecution"));
+    mem_set64(nt_st, 5, ffi_sym(hnt, "RtlGetVersion"));
+    if (mem_get64(nt_st, 1) == 0 || mem_get64(nt_st, 2) == 0) { return 0; }
+    mem_set64(nt_st, 0, 1);
+    return 1;
+}
+
+fn nt_alloc_vm(nt_st, nbytes: int) -> int {
+    if (nbytes <= 0) { return 0; }
+    if (mem_get64(nt_st, 0) == 0) { return alloc(nbytes); }
+    let base_box = alloc(16);
+    let size_box = alloc(16);
+    mem_set64(base_box, 0, 0);
+    mem_set64(size_box, 0, nbytes);
+    # CurrentProcess pseudo-handle = -1, MEM_COMMIT|MEM_RESERVE = 0x3000 (12288), PAGE_READWRITE = 4
+    let status = ffi_call6(mem_get64(nt_st, 1), 0 - 1, base_box, 0, size_box, 12288, 4);
+    if (status == 0) { return mem_get64(base_box, 0); }
+    return 0;
+}
+
+fn nt_free_vm(nt_st, ptr: int) -> int {
+    if (ptr == 0) { return 0; }
+    if (mem_get64(nt_st, 0) == 0) { return 1; }
+    let base_box = alloc(16);
+    let size_box = alloc(16);
+    mem_set64(base_box, 0, ptr);
+    mem_set64(size_box, 0, 0);
+    # MEM_RELEASE = 0x8000 (32768)
+    let status = ffi_call4(mem_get64(nt_st, 2), 0 - 1, base_box, size_box, 32768);
+    if (status == 0) { return 1; }
+    return 0;
+}
+
+fn nt_sleep_100ns(nt_st, units_100ns: int) -> int {
+    if (mem_get64(nt_st, 0) == 0) { return 0; }
+    let fn_d = mem_get64(nt_st, 4);
+    if (fn_d == 0) { return 0; }
+    let iv = alloc(16);
+    # Relative delay in NT is negative 100-nanosecond intervals
+    mem_set64(iv, 0, 0 - units_100ns);
+    ffi_call2(fn_d, 0, iv);
+    return 1;
+}

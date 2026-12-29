@@ -1,0 +1,408 @@
+# ==============================================================================
+# ALTRON v18.0 Module 79: Alontas-2 Self-Growing In-Chat Trainable Neural Brain
+# Architecture: 256-dim Hinglish/English BoW+3gram -> 64-dim ReLU Neural Encoder
+#               (16,384 trainable weights in alontas_2_brain.altrm, 65,600 B)
+#               + Live Growable Knowledge Bank (alontas_knowledge.altrk)
+#               + Online In-Chat /teach & /correct Weight Updates + FNV-1a Check
+# 0% Python | 0% PyTorch | 0% C++ | 0% External API — 100% Pure ALTRON v18.0
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+fn a2_rd32(buf: int, off: int) -> int {
+    let b0 = mem_get8(buf, off) & 255;
+    let b1 = mem_get8(buf, off + 1) & 255;
+    let b2 = mem_get8(buf, off + 2) & 255;
+    let b3 = mem_get8(buf, off + 3) & 255;
+    let v = b0 + (b1 << 8) + (b2 << 16) + (b3 << 24);
+    if (v >= 2147483648) { v = v - 4294967296; }
+    return v;
+}
+
+fn a2_wr32(buf: int, off: int, v: int) {
+    mem_set8(buf, off, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+    mem_set8(buf, off + 2, (v >> 16) & 255);
+    mem_set8(buf, off + 3, (v >> 24) & 255);
+}
+
+fn a2_checksum(b: int) -> int {
+    let h = 2166136261;
+    let i = 64;
+    while (i < 65600) {
+        let v = mem_get8(b, i) & 255;
+        h = ((h ^ v) * 16777619) & 4294967295;
+        i += 4;
+    }
+    return h;
+}
+
+fn a2_create_fresh() -> int {
+    let b = alloc(66560);
+    for (let i = 0; i < 65600; i += 4) { a2_wr32(b, i, 0); }
+    mem_set64(b, 0, 844385345); # 'ALT2'
+    mem_set64(b, 1, 2);
+    mem_set64(b, 2, 256);
+    mem_set64(b, 3, 64);
+    mem_set64(b, 4, 0);
+    mem_set64(b, 5, 0);
+    mem_set64(b, 6, 0);
+    let seed = 2026;
+    for (let idx = 0; idx < 16384; idx += 1) {
+        seed = (seed * 1103515245 + 12345) & 2147483647;
+        let w = ((seed >> 16) % 25) - 12;
+        a2_wr32(b, 64 + idx * 4, w);
+    }
+    mem_set64(b, 7, a2_checksum(b));
+    return b;
+}
+
+fn a2_save(b: int, path: str) -> int {
+    mem_set64(b, 7, a2_checksum(b));
+    file_write(path, b, 65600);
+    return 65600;
+}
+
+fn a2_load(path: str) -> int {
+    let b = alloc(66560);
+    let n = file_read(path, b, 65600);
+    if (n != 65600) { return 0; }
+    if (mem_get64(b, 0) != 844385345) { return 0; }
+    if (mem_get64(b, 7) != a2_checksum(b)) { return 0; }
+    return b;
+}
+
+# 256-dim Hinglish + English Word + Char-3gram Featurizer
+fn a2_featurize(text: int, feat: int) -> int {
+    for (let i = 0; i < 256; i += 1) { mem_set8(feat, i, 0); }
+    let active = 0;
+    let wh = 5381;
+    let wlen = 0;
+    let c0 = 0;
+    let c1 = 0;
+    let i = 0;
+    while (i < 512) {
+        let c = mem_get8(text, i) & 255;
+        if (c == 0 || c == 10 || c == 13 || c == 124) {
+            if (wlen > 0) {
+                let bucket = wh & 255;
+                let cur = mem_get8(feat, bucket) & 255;
+                if (cur < 6) { mem_set8(feat, bucket, cur + 2); if (cur == 0) { active += 1; } }
+            }
+            break;
+        }
+        if (c >= 65 && c <= 90) { c += 32; }
+        let ok = ((c >= 97 && c <= 122) || (c >= 48 && c <= 57));
+        if (ok == 1) {
+            wh = ((wh * 33) + c) & 2147483647;
+            wlen += 1;
+            if (wlen >= 3) {
+                let tri = ((c0 * 31 + c1) * 31 + c) & 255;
+                let cur = mem_get8(feat, tri) & 255;
+                if (cur < 4) { mem_set8(feat, tri, cur + 1); if (cur == 0) { active += 1; } }
+            }
+            c0 = c1;
+            c1 = c;
+        } else {
+            if (wlen > 0) {
+                let bucket = wh & 255;
+                let cur = mem_get8(feat, bucket) & 255;
+                if (cur < 6) { mem_set8(feat, bucket, cur + 2); if (cur == 0) { active += 1; } }
+                wh = 5381;
+                wlen = 0;
+                c0 = 0;
+                c1 = 0;
+            }
+        }
+        i += 1;
+    }
+    return active;
+}
+
+# Forward pass: 256 -> 64 ReLU Neural Semantic Embedding
+fn a2_encode(b: int, feat: int, emb_out: int) {
+    for (let j = 0; j < 64; j += 1) { mem_set64(emb_out, j, 0); }
+    for (let i = 0; i < 256; i += 1) {
+        let fv = mem_get8(feat, i) & 255;
+        if (fv > 0) {
+            let row = 64 + i * 256;
+            for (let j = 0; j < 64; j += 1) {
+                let w = a2_rd32(b, row + j * 4);
+                mem_set64(emb_out, j, mem_get64(emb_out, j) + w * fv);
+            }
+        }
+    }
+    for (let j = 0; j < 64; j += 1) {
+        let v = mem_get64(emb_out, j);
+        if (v < 0) { v = 0; } else { v = v >> 3; }
+        if (v > 512) { v = 512; }
+        mem_set64(emb_out, j, v);
+    }
+}
+
+# Online Hebbian/Contrastive Weight Update on W_enc for newly taught pair (q_feat, a_feat)
+fn a2_online_learn(b: int, q_feat: int, a_feat: int, emb_q: int, emb_a: int) {
+    a2_encode(b, q_feat, emb_q);
+    a2_encode(b, a_feat, emb_a);
+    for (let i = 0; i < 256; i += 1) {
+        let qv = mem_get8(q_feat, i) & 255;
+        let av = mem_get8(a_feat, i) & 255;
+        if (qv > 0 || av > 0) {
+            let row = 64 + i * 256;
+            for (let j = 0; j < 64; j += 1) {
+                let eq = mem_get64(emb_q, j);
+                let ea = mem_get64(emb_a, j);
+                if (eq > 0 && ea > 0) {
+                    let off = row + j * 4;
+                    let w = a2_rd32(b, off);
+                    if (w < 96) { a2_wr32(b, off, w + 1); }
+                }
+            }
+        }
+    }
+    mem_set64(b, 5, mem_get64(b, 5) + 1);
+}
+
+# Similarity score (0..1000): combines lexical+3gram Jaccard-dot & 64-dim neural cosine-dot
+fn a2_similarity(f1: int, f2: int, e1: int, e2: int) -> int {
+    let lex_dot = 0;
+    let n1 = 0;
+    let n2 = 0;
+    for (let i = 0; i < 256; i += 1) {
+        let a = mem_get8(f1, i) & 255;
+        let b = mem_get8(f2, i) & 255;
+        if (a > 0) { n1 += a * a; }
+        if (b > 0) { n2 += b * b; }
+        if (a > 0 && b > 0) { lex_dot += a * b; }
+    }
+    if (n1 == 0 || n2 == 0) { return 0; }
+    let lex_score = (lex_dot * 700) / ((n1 + n2) / 2 + 1);
+
+    let neu_dot = 0;
+    let en1 = 0;
+    let en2 = 0;
+    for (let j = 0; j < 64; j += 1) {
+        let u = mem_get64(e1, j);
+        let v = mem_get64(e2, j);
+        if (u > 0) { en1 += (u * u) >> 4; }
+        if (v > 0) { en2 += (v * v) >> 4; }
+        if (u > 0 && v > 0) { neu_dot += (u * v) >> 4; }
+    }
+    let neu_score = 0;
+    if (en1 > 0 && en2 > 0) {
+        neu_score = (neu_dot * 300) / ((en1 + en2) / 2 + 1);
+    }
+    return lex_score + neu_score;
+}
+
+# Knowledge Bank Struct (8 qwords = 64 B):
+#  [0]=raw_buf(131072B) [1]=raw_len [2]=q_offs(2048B) [3]=a_offs(2048B)
+#  [4]=count            [5]=q_feats(256*256=65536B)   [6]=q_embs(256*512=131072B) [7]=brain
+fn kb_create(brain: int) -> int {
+    let kb = alloc(64);
+    mem_set64(kb, 0, alloc(131072));
+    mem_set64(kb, 1, 0);
+    mem_set64(kb, 2, alloc(2048));
+    mem_set64(kb, 3, alloc(2048));
+    mem_set64(kb, 4, 0);
+    mem_set64(kb, 5, alloc(65536));
+    mem_set64(kb, 6, alloc(131072));
+    mem_set64(kb, 7, brain);
+    return kb;
+}
+
+fn kb_reindex_entry(kb: int, idx: int) {
+    let raw = mem_get64(kb, 0);
+    let q_off = mem_get64(mem_get64(kb, 2), idx);
+    let feat = mem_get64(kb, 5) + idx * 256;
+    let emb = mem_get64(kb, 6) + idx * 512;
+    let brain = mem_get64(kb, 7);
+    a2_featurize(raw + q_off, feat);
+    a2_encode(brain, feat, emb);
+}
+
+fn kb_load(kb: int, path: str) -> int {
+    let raw = mem_get64(kb, 0);
+    let n = file_read(path, raw, 130000);
+    if (n <= 0) {
+        mem_set64(kb, 1, 0);
+        mem_set64(kb, 4, 0);
+        return 0;
+    }
+    mem_set8(raw, n, 0);
+    mem_set64(kb, 1, n);
+    let q_offs = mem_get64(kb, 2);
+    let a_offs = mem_get64(kb, 3);
+    let count = 0;
+    let i = 0;
+    while (i < n && count < 256) {
+        while (i < n) {
+            let c = mem_get8(raw, i) & 255;
+            if (c == 10 || c == 13 || c == 32) { i += 1; } else { break; }
+        }
+        if (i >= n) { break; }
+        if ((mem_get8(raw, i) & 255) == 35) {
+            while (i < n && (mem_get8(raw, i) & 255) != 10) { i += 1; }
+            continue;
+        }
+        let qs = i;
+        let bar = 0 - 1;
+        while (i < n) {
+            let c = mem_get8(raw, i) & 255;
+            if (c == 124 && bar < 0) {
+                bar = i;
+                mem_set8(raw, i, 0);
+            }
+            if (c == 10 || c == 13) {
+                mem_set8(raw, i, 0);
+                i += 1;
+                break;
+            }
+            i += 1;
+        }
+        if (bar > qs) {
+            mem_set64(q_offs, count, qs);
+            mem_set64(a_offs, count, bar + 1);
+            kb_reindex_entry(kb, count);
+            count += 1;
+        }
+    }
+    mem_set64(kb, 4, count);
+    mem_set64(mem_get64(kb, 7), 4, count);
+    return count;
+}
+
+# Saves all entries cleanly to alontas_knowledge.altrk as Q|A lines
+fn kb_save(kb: int, path: str) -> int {
+    let out = alloc(131072);
+    let raw = mem_get64(kb, 0);
+    let q_offs = mem_get64(kb, 2);
+    let a_offs = mem_get64(kb, 3);
+    let count = mem_get64(kb, 4);
+    let pos = 0;
+    for (let k = 0; k < count; k += 1) {
+        let p = raw + mem_get64(q_offs, k);
+        let i = 0;
+        while (pos < 130500) {
+            let c = mem_get8(p, i) & 255;
+            if (c == 0) { break; }
+            mem_set8(out, pos, c); pos += 1; i += 1;
+        }
+        mem_set8(out, pos, 124); pos += 1; # '|'
+        let a = raw + mem_get64(a_offs, k);
+        i = 0;
+        while (pos < 130500) {
+            let c = mem_get8(a, i) & 255;
+            if (c == 0) { break; }
+            mem_set8(out, pos, c); pos += 1; i += 1;
+        }
+        mem_set8(out, pos, 10); pos += 1; # '\n'
+    }
+    file_write(path, out, pos);
+    return pos;
+}
+
+# Teach a brand-new Q => A pair live in chat + online neural update + save!
+fn kb_teach(kb: int, q_ptr: int, a_ptr: int) -> int {
+    let count = mem_get64(kb, 4);
+    if (count >= 256) { return 0; }
+    let raw = mem_get64(kb, 0);
+    let pos = mem_get64(kb, 1) + 2;
+    if (pos > 128000) { return 0; }
+
+    let qs = pos;
+    let i = 0;
+    while (i < 500) {
+        let c = mem_get8(q_ptr, i) & 255;
+        if (c == 0 || c == 10 || c == 13) { break; }
+        mem_set8(raw, pos, c); pos += 1; i += 1;
+    }
+    mem_set8(raw, pos, 0); pos += 1;
+
+    let as_off = pos;
+    i = 0;
+    while (i < 1000) {
+        let c = mem_get8(a_ptr, i) & 255;
+        if (c == 0 || c == 10 || c == 13) { break; }
+        mem_set8(raw, pos, c); pos += 1; i += 1;
+    }
+    mem_set8(raw, pos, 0); pos += 1;
+
+    mem_set64(kb, 1, pos);
+    mem_set64(mem_get64(kb, 2), count, qs);
+    mem_set64(mem_get64(kb, 3), count, as_off);
+    mem_set64(kb, 4, count + 1);
+
+    let brain = mem_get64(kb, 7);
+    mem_set64(brain, 4, count + 1);
+
+    # Online neural weight update
+    let qf = alloc(256);
+    let af = alloc(256);
+    let eq = alloc(512);
+    let ea = alloc(512);
+    a2_featurize(raw + qs, qf);
+    a2_featurize(raw + as_off, af);
+    a2_online_learn(brain, qf, af, eq, ea);
+    kb_reindex_entry(kb, count);
+
+    # Persist both knowledge bank and neural brain checkpoint (with backup!)
+    a2_save(brain, "alontas_2_brain.bak.altrm");
+    a2_save(brain, "alontas_2_brain.altrm");
+    kb_save(kb, "alontas_knowledge.altrk");
+    return count + 1;
+}
+
+# Neural Attention Query: returns best entry index (or -1) and writes score to score_out[0]
+fn kb_query(kb: int, q_ptr: int, score_out: int) -> int {
+    let count = mem_get64(kb, 4);
+    let brain = mem_get64(kb, 7);
+    mem_set64(brain, 6, mem_get64(brain, 6) + 1);
+    if (count <= 0) { mem_set64(score_out, 0, 0); return 0 - 1; }
+
+    let qf = alloc(256);
+    let qe = alloc(512);
+    a2_featurize(q_ptr, qf);
+    a2_encode(brain, qf, qe);
+
+    let best_k = 0 - 1;
+    let best_s = 0;
+    let fbase = mem_get64(kb, 5);
+    let ebase = mem_get64(kb, 6);
+    for (let k = 0; k < count; k += 1) {
+        let s = a2_similarity(qf, fbase + k * 256, qe, ebase + k * 512);
+        if (s > best_s) {
+            best_s = s;
+            best_k = k;
+        }
+    }
+    mem_set64(score_out, 0, best_s);
+    return best_k;
+}
+
+fn kb_get_answer_ptr(kb: int, idx: int) -> int {
+    return mem_get64(kb, 0) + mem_get64(mem_get64(kb, 3), idx);
+}
+
+# Deep Train pass over all learned knowledge pairs to sharpen neural embeddings
+fn kb_deep_train(kb: int, rounds: int) -> int {
+    let count = mem_get64(kb, 4);
+    let brain = mem_get64(kb, 7);
+    let raw = mem_get64(kb, 0);
+    let q_offs = mem_get64(kb, 2);
+    let a_offs = mem_get64(kb, 3);
+    let qf = alloc(256);
+    let af = alloc(256);
+    let eq = alloc(512);
+    let ea = alloc(512);
+    a2_save(brain, "alontas_2_brain.bak.altrm");
+    for (let r = 0; r < rounds; r += 1) {
+        for (let k = 0; k < count; k += 1) {
+            a2_featurize(raw + mem_get64(q_offs, k), qf);
+            a2_featurize(raw + mem_get64(a_offs, k), af);
+            a2_online_learn(brain, qf, af, eq, ea);
+        }
+    }
+    for (let k = 0; k < count; k += 1) { kb_reindex_entry(kb, k); }
+    a2_save(brain, "alontas_2_brain.altrm");
+    return mem_get64(brain, 5);
+}

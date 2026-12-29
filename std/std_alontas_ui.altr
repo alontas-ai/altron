@@ -1,0 +1,171 @@
+# ==============================================================================
+# ALTRON v18.0 Module 78: Alontas Native Win32 Dark-Mode Desktop UI Builder
+# Pure Binary DLGTEMPLATE + Segoe UI 10pt + 9 Native Controls + Win64 ABI Safe
+# 0% Electron | 0% HTML | 0% Python | 0% C++ — 100% Pure ALTRON Native x86-64
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+fn ui_w16(buf: int, off: int, v: int) -> int {
+    mem_set8(buf, off, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+    return off + 2;
+}
+
+fn ui_w32(buf: int, off: int, v: int) -> int {
+    mem_set8(buf, off, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+    mem_set8(buf, off + 2, (v >> 16) & 255);
+    mem_set8(buf, off + 3, (v >> 24) & 255);
+    return off + 4;
+}
+
+fn ui_align4(buf: int, off: int) -> int {
+    while ((off & 3) != 0) {
+        mem_set8(buf, off, 0);
+        off += 1;
+    }
+    return off;
+}
+
+fn ui_wutf16(buf: int, off: int, s: str) -> int {
+    let i = 0;
+    while (i < 256) {
+        let c = mem_get8(s, i) & 255;
+        off = ui_w16(buf, off, c);
+        if (c == 0) { return off; }
+        i += 1;
+    }
+    off = ui_w16(buf, off, 0);
+    return off;
+}
+
+# Appends a DWORD-aligned DLGITEMTEMPLATE (atom: 128=Button, 129=Edit, 130=Static)
+fn ui_add_ctrl(buf: int, off: int, style: int, ex_style: int, x: int, y: int, cx: int, cy: int, id: int, atom: int, text: str) -> int {
+    off = ui_align4(buf, off);
+    off = ui_w32(buf, off, style);
+    off = ui_w32(buf, off, ex_style);
+    off = ui_w16(buf, off, x);
+    off = ui_w16(buf, off, y);
+    off = ui_w16(buf, off, cx);
+    off = ui_w16(buf, off, cy);
+    off = ui_w16(buf, off, id);
+    off = ui_w16(buf, off, 65535);
+    off = ui_w16(buf, off, atom);
+    off = ui_wutf16(buf, off, text);
+    off = ui_w16(buf, off, 0);
+    return off;
+}
+
+# Builds the full Alontas AI OS v1.0 Desktop Dialog Template (480x315 DU, 9 controls)
+# Control IDs:
+#   101 = Header Banner (Static)
+#   102 = Live Status Bar (Static)
+#   103 = Main Chat & Telemetry Console (Multiline Read-Only Scrollable Edit)
+#   104 = Prompt Label (Static)
+#   105 = Prompt Input Box (Edit)
+#   201 = Ask Alontas-1 (Default PushButton)
+#   202 = Train +15 Epochs (PushButton)
+#   203 = Diagnostics (PushButton)
+#   204 = Clear (PushButton)
+fn ui_build_alontas_template(buf: int) -> int {
+    let off = 0;
+    # style = WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_VISIBLE|DS_CENTER|DS_SETFONT
+    # 0x80000000 + 0x00C00000 + 0x00080000 + 0x00020000 + 0x10000000 + 0x0800 + 0x0040 = 2429159488
+    off = ui_w32(buf, off, 2429159488);
+    off = ui_w32(buf, off, 0);
+    off = ui_w16(buf, off, 9);   # cdit = 9 controls
+    off = ui_w16(buf, off, 0);
+    off = ui_w16(buf, off, 0);
+    off = ui_w16(buf, off, 480); # width in dialog units (~840 px)
+    off = ui_w16(buf, off, 315); # height in dialog units (~610 px)
+    off = ui_w16(buf, off, 0);   # menu
+    off = ui_w16(buf, off, 0);   # class
+    off = ui_wutf16(buf, off, "Alontas AI OS v1.0 - @alontas_ai | ALTRON v18.0 + Alontas-1");
+    off = ui_w16(buf, off, 10);  # 10pt font
+    off = ui_wutf16(buf, off, "Segoe UI");
+
+    # 101: Header Static (WS_CHILD|WS_VISIBLE = 0x50000000 = 1342177280)
+    off = ui_add_ctrl(buf, off, 1342177280, 0, 12, 8, 456, 14, 101, 130,
+        "ALONTAS AI OS v1.0  |  @alontas_ai  |  Seamless flow of verified intelligence");
+
+    # 102: Live Telemetry Status Static
+    off = ui_add_ctrl(buf, off, 1342177280, 0, 12, 23, 456, 13, 102, 130,
+        "BRAIN: Alontas-1 (12,924 params) | AVX2/FMA3: READY | ALLOC: 0-LEAK | 100% OFFLINE");
+
+    # 103: Main Console Edit (WS_CHILD|WS_VISIBLE|WS_BORDER|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_READONLY)
+    # 0x50000000 + 0x00800000 + 0x00200000 + 0x0004 + 0x0040 + 0x0800 = 1352665156
+    off = ui_add_ctrl(buf, off, 1352665156, 512, 12, 40, 456, 200, 103, 129, "");
+
+    # 104: Input Prompt Label
+    off = ui_add_ctrl(buf, off, 1342177280, 0, 12, 246, 300, 12, 104, 130,
+        "Alok > Hinglish ya English prompt likho aur Enter dabao:");
+
+    # 105: Input Text Box (WS_CHILD|WS_VISIBLE|WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL = 1350631552)
+    off = ui_add_ctrl(buf, off, 1350631552, 512, 12, 260, 456, 18, 105, 129, "");
+
+    # 201: Default PushButton "Ask Alontas-1" (WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON = 1342242817)
+    off = ui_add_ctrl(buf, off, 1342242817, 0, 12, 286, 112, 20, 201, 128, "Ask Alontas-1");
+
+    # 202: PushButton "Train +15 Epochs" (WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON = 1342242816)
+    off = ui_add_ctrl(buf, off, 1342242816, 0, 130, 286, 118, 20, 202, 128, "Train +15 Epochs");
+
+    # 203: PushButton "Diagnostics"
+    off = ui_add_ctrl(buf, off, 1342242816, 0, 254, 286, 104, 20, 203, 128, "Diagnostics");
+
+    # 204: PushButton "Clear"
+    off = ui_add_ctrl(buf, off, 1342242816, 0, 364, 286, 104, 20, 204, 128, "Clear");
+
+    return off;
+}
+
+# String builder helpers for clean UI log formatting (CRLF for Win32 Edit control!)
+fn sb_append_str(dst: int, pos: int, max_len: int, s: str) -> int {
+    let i = 0;
+    while (pos < max_len - 1) {
+        let c = mem_get8(s, i) & 255;
+        if (c == 0) { break; }
+        mem_set8(dst, pos, c);
+        pos += 1;
+        i += 1;
+    }
+    mem_set8(dst, pos, 0);
+    return pos;
+}
+
+fn sb_append_buf(dst: int, pos: int, max_len: int, src: int) -> int {
+    let i = 0;
+    while (pos < max_len - 1) {
+        let c = mem_get8(src, i) & 255;
+        if (c == 0) { break; }
+        mem_set8(dst, pos, c);
+        pos += 1;
+        i += 1;
+    }
+    mem_set8(dst, pos, 0);
+    return pos;
+}
+
+fn sb_append_int(dst: int, pos: int, max_len: int, v: int) -> int {
+    if (v == 0) {
+        if (pos < max_len - 1) { mem_set8(dst, pos, 48); pos += 1; mem_set8(dst, pos, 0); }
+        return pos;
+    }
+    if (v < 0) {
+        if (pos < max_len - 1) { mem_set8(dst, pos, 45); pos += 1; }
+        v = 0 - v;
+    }
+    let tmp = alloc(32);
+    let n = 0;
+    while (v > 0 && n < 24) {
+        mem_set8(tmp, n, 48 + (v % 10));
+        v = v / 10;
+        n += 1;
+    }
+    while (n > 0 && pos < max_len - 1) {
+        n -= 1;
+        mem_set8(dst, pos, mem_get8(tmp, n) & 255);
+        pos += 1;
+    }
+    mem_set8(dst, pos, 0);
+    return pos;
+}

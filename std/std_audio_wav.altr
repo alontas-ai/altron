@@ -1,0 +1,92 @@
+# ==============================================================================
+# ALTRON v14.0 Module 42: Pure-ALTRON RIFF/WAVE 16-bit PCM Audio Synthesizer
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# 0% Python / 0% C++ / 0% FFmpeg — Direct 44-byte RIFF/WAVE + Q15 Sine Synth
+# ==============================================================================
+
+import "std_heap.altr";
+
+fn _wav_u16(buf, off: int, v: int) {
+    mem_set8(buf, off + 0, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+}
+
+fn _wav_u32(buf, off: int, v: int) {
+    mem_set8(buf, off + 0, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+    mem_set8(buf, off + 2, (v >> 16) & 255);
+    mem_set8(buf, off + 3, (v >> 24) & 255);
+}
+
+# Fast Q15 parabolic sine approximation: phase in [0..65535] -> [-32767..32767]
+fn wav_sin_q15(phase: int) -> int {
+    let p = phase & 65535;
+    let sign = 1;
+    if (p >= 32768) {
+        p = p - 32768;
+        sign = 0 - 1;
+    }
+    if (p > 16384) { p = 32768 - p; }
+    # Parabolic sine: y = (2*x - x^2) scaled to Q15 (x = p / 16384)
+    let t1 = (p * 2) - ((p * p) / 16384);
+    let y = (t1 * 32767) / 16384;
+    return y * sign;
+}
+
+fn wav_write_header(buf, sample_rate: int, n_samples: int) {
+    let data_bytes = n_samples * 2;
+    let riff_sz = 36 + data_bytes;
+    # "RIFF"
+    mem_set8(buf, 0, 82); mem_set8(buf, 1, 73); mem_set8(buf, 2, 70); mem_set8(buf, 3, 70);
+    _wav_u32(buf, 4, riff_sz);
+    # "WAVE"
+    mem_set8(buf, 8, 87); mem_set8(buf, 9, 65); mem_set8(buf, 10, 86); mem_set8(buf, 11, 69);
+    # "fmt "
+    mem_set8(buf, 12, 102); mem_set8(buf, 13, 109); mem_set8(buf, 14, 116); mem_set8(buf, 15, 32);
+    _wav_u32(buf, 16, 16);
+    _wav_u16(buf, 20, 1);                 # PCM
+    _wav_u16(buf, 22, 1);                 # Mono
+    _wav_u32(buf, 24, sample_rate);
+    _wav_u32(buf, 28, sample_rate * 2);   # ByteRate
+    _wav_u16(buf, 32, 2);                 # BlockAlign
+    _wav_u16(buf, 34, 16);                # BitsPerSample
+    # "data"
+    mem_set8(buf, 36, 100); mem_set8(buf, 37, 97); mem_set8(buf, 38, 116); mem_set8(buf, 39, 97);
+    _wav_u32(buf, 40, data_bytes);
+}
+
+# Synthesize Alontas OS 3-note futuristic startup chime (C5 -> E5 -> G5 -> C6) into .wav
+fn wav_render_alontas_chime(os_heap, path) -> int {
+    let sr = 22050;
+    let n_samples = 33075; # 1.5 seconds
+    let total_bytes = 44 + n_samples * 2;
+    let buf = heap_alloc(os_heap, total_bytes);
+    if (buf == 0) { return 0; }
+    wav_write_header(buf, sr, n_samples);
+
+    let step1 = (523 * 65536) / sr;   # C5
+    let step2 = (659 * 65536) / sr;   # E5
+    let step3 = (784 * 65536) / sr;   # G5
+    let step4 = (1046 * 65536) / sr;  # C6
+    let p1 = 0; let p2 = 0; let p3 = 0; let p4 = 0;
+
+    for (let i = 0; i < n_samples; i += 1) {
+        let s = wav_sin_q15(p1) / 4;
+        if (i > 4410)  { s = s + wav_sin_q15(p2) / 4; }
+        if (i > 8820)  { s = s + wav_sin_q15(p3) / 4; }
+        if (i > 13230) { s = s + wav_sin_q15(p4) / 4; }
+        # Smooth linear fade-in & fade-out envelope
+        let env = 256;
+        if (i < 1024) { env = (i * 256) / 1024; }
+        if (i > n_samples - 8192) { env = ((n_samples - i) * 256) / 8192; }
+        let sample = (s * env) / 256;
+        if (sample < 0) { sample = sample + 65536; }
+        _wav_u16(buf, 44 + i * 2, sample);
+        p1 = (p1 + step1) & 65535;
+        p2 = (p2 + step2) & 65535;
+        p3 = (p3 + step3) & 65535;
+        p4 = (p4 + step4) & 65535;
+    }
+    file_write(path, buf, total_bytes);
+    return total_bytes;
+}

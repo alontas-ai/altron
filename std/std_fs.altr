@@ -1,0 +1,70 @@
+# ============================================================================
+# ALTRON v3.0 Standard Library: std_fs.altr
+# Clean Filesystem Helpers (Exists, Size, Read/Write, Copy, Line Count)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ============================================================================
+
+# mmap_open() fails on empty files, so ask Windows for the attributes first
+fn fs_exists(path) {
+    let k32 = ffi_load("kernel32.dll");
+    if (k32 != 0) {
+        let f = ffi_sym(k32, "GetFileAttributesA");
+        if (f != 0) {
+            # INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF; bit 4 = directory
+            let at = ffi_call1(f, path) & 4294967295;
+            if (at == 4294967295 || (at & 16) != 0) { return 0; }
+            return 1;
+        }
+    }
+    let p = mmap_open(path);
+    if (p == 0) { return 0; }
+    mmap_close(p);
+    return 1;
+}
+
+# Size in bytes (0 for an empty file), or -1 if the file does not exist
+fn fs_file_size(path) {
+    let p = mmap_open(path);
+    if (p == 0) {
+        if (fs_exists(path)) { return 0; }
+        return -1;
+    }
+    let sz = mmap_size();
+    mmap_close(p);
+    return sz;
+}
+
+fn fs_write_text(path, text) {
+    let n = str_len(text);
+    return file_write(path, text, n);
+}
+
+# Bytes copied, or -1 if the source is missing or the destination cannot be written
+fn fs_copy_file(src_path, dst_path) {
+    let p = mmap_open(src_path);
+    if (p == 0) {
+        if (fs_exists(src_path)) { return file_write(dst_path, "", 0); }
+        return -1;
+    }
+    let sz = mmap_size();
+    let written = file_write(dst_path, p, sz);
+    mmap_close(p);
+    if (written != sz) { return -1; }
+    return sz;
+}
+
+fn fs_count_lines(buf, nbytes) {
+    if (nbytes <= 0) { return 0; }
+    let lines = 1;
+    let i = 0;
+    while (i < nbytes) {
+        if (mem_get8(buf, i) == 10) {
+            lines += 1;
+        }
+        i += 1;
+    }
+    if (mem_get8(buf, nbytes - 1) == 10) {
+        lines -= 1;
+    }
+    return lines;
+}

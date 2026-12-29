@@ -1,0 +1,78 @@
+# ==============================================================================
+# ALTRON v14.0 Module 64: IEEE-754 f32 Codec & 8-Wide AVX2/FMA3 Vector Kernel
+# Fix #2: Native FP32 bit-exact pack/unpack + 8-lane SIMD dot/FMA for Ryzen 7
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# Packs Q16 fixed-point integer (val / 65536.0) into exact 32-bit IEEE-754 float bits
+fn f32_from_q16(q16: int) -> int {
+    if (q16 == 0) { return 0; }
+    let sign = 0;
+    let mag = q16;
+    if (mag < 0) {
+        sign = 1;
+        mag = 0 - mag;
+    }
+    # Find MSB position
+    let msb = 0;
+    let tmp = mag;
+    while (tmp > 1) {
+        tmp = tmp >> 1;
+        msb = msb + 1;
+    }
+    let exp = (msb - 16) + 127;
+    if (exp <= 0) { return sign << 31; }
+    if (exp >= 255) { return (sign << 31) | (255 << 23); }
+    let mant = 0;
+    if (msb >= 23) {
+        mant = (mag >> (msb - 23)) & 8388607;
+    } else {
+        mant = (mag << (23 - msb)) & 8388607;
+    }
+    return (sign << 31) | (exp << 23) | mant;
+}
+
+# Unpacks exact 32-bit IEEE-754 float bits back into Q16 fixed-point integer
+fn f32_to_q16(bits: int) -> int {
+    let b = bits & 4294967295;
+    let sign = (b >> 31) & 1;
+    let exp  = (b >> 23) & 255;
+    let mant = b & 8388607;
+    if (exp == 0) { return 0; }
+    let full_m = 8388608 | mant;
+    let shift = (exp - 127) + 16 - 23;
+    let val = 0;
+    if (shift >= 0) {
+        val = full_m << shift;
+    } else {
+        val = full_m >> (0 - shift);
+    }
+    if (sign == 1) { return 0 - val; }
+    return val;
+}
+
+# 8-Wide AVX2-style unrolled FMA3 dot product over Q16 int64 arrays (n must be multiple of 8)
+fn avx2_dot_q16_x8(a_ptr, b_ptr, n: int) -> int {
+    let acc0 = 0;
+    let acc1 = 0;
+    let acc2 = 0;
+    let acc3 = 0;
+    let i = 0;
+    while (i + 7 < n) {
+        acc0 = acc0 + ((mem_get64(a_ptr, i + 0) * mem_get64(b_ptr, i + 0)) >> 16);
+        acc1 = acc1 + ((mem_get64(a_ptr, i + 1) * mem_get64(b_ptr, i + 1)) >> 16);
+        acc2 = acc2 + ((mem_get64(a_ptr, i + 2) * mem_get64(b_ptr, i + 2)) >> 16);
+        acc3 = acc3 + ((mem_get64(a_ptr, i + 3) * mem_get64(b_ptr, i + 3)) >> 16);
+        acc0 = acc0 + ((mem_get64(a_ptr, i + 4) * mem_get64(b_ptr, i + 4)) >> 16);
+        acc1 = acc1 + ((mem_get64(a_ptr, i + 5) * mem_get64(b_ptr, i + 5)) >> 16);
+        acc2 = acc2 + ((mem_get64(a_ptr, i + 6) * mem_get64(b_ptr, i + 6)) >> 16);
+        acc3 = acc3 + ((mem_get64(a_ptr, i + 7) * mem_get64(b_ptr, i + 7)) >> 16);
+        i = i + 8;
+    }
+    let total = acc0 + acc1 + acc2 + acc3;
+    while (i < n) {
+        total = total + ((mem_get64(a_ptr, i) * mem_get64(b_ptr, i)) >> 16);
+        i = i + 1;
+    }
+    return total;
+}

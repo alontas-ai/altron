@@ -1,0 +1,28 @@
+# ============================================================================
+# ALTRON-LANG v6.1 STANDARD LIBRARY: std_hybrid_net.altr (Module 31)
+# Pure ALTRON Hybrid Online + Offline Bridge via native Windows winhttp.dll
+# Gracefully falls back to 100% LOCAL_OFFLINE when offline or non-WinHTTP.
+# 0% Python | 0% C/C++ | 0% OpenSSL | 0% External Libs
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ============================================================================
+
+# Probes native winhttp.dll availability (returns 1 if WinHTTP ready, 0 if offline/unavailable)
+fn hybrid_winhttp_probe() -> int {
+    let h = ffi_load("winhttp.dll");
+    if (h == 0) { return 0; }
+    let f_open = ffi_sym(h, "WinHttpOpen");
+    let f_conn = ffi_sym(h, "WinHttpConnect");
+    let f_req  = ffi_sym(h, "WinHttpOpenRequest");
+    if ((f_open == 0) || (f_conn == 0) || (f_req == 0)) { return 0; }
+    return 1;
+}
+
+# Hybrid AI router:
+#   need_web = 1 if task needs live web/cloud escalation; 0 for pure local privacy
+#   local_conf = 0..100 local FORGE confidence score
+# Returns: 0 = LOCAL_PURE_ALTRON | 1 = HYBRID_ONLINE_WINHTTP | 2 = OFFLINE_FALLBACK_LOCAL
+fn hybrid_route_mode(need_web: int, local_conf: int, winhttp_ok: int) -> int {
+    if ((need_web == 0) && (local_conf >= 75)) { return 0; }
+    if (winhttp_ok == 1) { return 1; }
+    return 2;
+}

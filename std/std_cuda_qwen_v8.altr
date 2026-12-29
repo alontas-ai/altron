@@ -1,0 +1,352 @@
+# ==============================================================================
+# std_cuda_qwen_v8.altr - 100% Pure ALTRON NVIDIA RTX CUDA GPU Inference Engine
+# Zero Python | Zero C++ | Zero CUDA Toolkit | Zero nvcc | Direct nvcuda.dll FFI
+# Uploads full 941 MB GGUF once into RTX VRAM & runs PTX Q4_K/Q6_K/Argmax!
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# cu_st[0]=ok(0/1), cu_st[1]=fn_htod, cu_st[2]=fn_dtoh, cu_st[3]=fn_launch, cu_st[4]=fn_sync
+# cu_st[5]=fn_q4k, cu_st[6]=fn_q6k, cu_st[7]=fn_argmax
+# cu_st[8]=d_gguf, cu_st[9]=d_x, cu_st[10]=d_y, cu_st[11]=d_out_id
+# cu_st[12]=param_buf(64B), cu_st[13]=kparams(64B), cu_st[14]=l_args(128B), cu_st[15]=h_id_box(16B)
+
+fn _cu_set_u32_v8(ptr, idx: int, val: int) {
+    let bo = idx * 4;
+    mem_set8(ptr, bo,     val & 255);
+    mem_set8(ptr, bo + 1, (val >>> 8) & 255);
+    mem_set8(ptr, bo + 2, (val >>> 16) & 255);
+    mem_set8(ptr, bo + 3, (val >>> 24) & 255);
+    return 0;
+}
+
+fn _cu_get_u32_v8(ptr, idx: int) -> int {
+    let bo = idx * 4;
+    return mem_get8(ptr, bo)
+         | (mem_get8(ptr, bo + 1) << 8)
+         | (mem_get8(ptr, bo + 2) << 16)
+         | (mem_get8(ptr, bo + 3) << 24);
+}
+
+fn cuda_qwen_init_v8(cu_st, gguf_base, gguf_size: int, max_x_elems: int, max_y_elems: int) -> int {
+    mem_set64(cu_st, 0, 0);
+    let h_cu = ffi_load("nvcuda.dll");
+    if (h_cu == 0) { return 0; }
+
+    let fn_init    = ffi_sym(h_cu, "cuInit");
+    let fn_devcnt  = ffi_sym(h_cu, "cuDeviceGetCount");
+    let fn_devget  = ffi_sym(h_cu, "cuDeviceGet");
+    let fn_devname = ffi_sym(h_cu, "cuDeviceGetName");
+    let fn_devmem  = ffi_sym(h_cu, "cuDeviceTotalMem_v2");
+    let fn_ctxnew  = ffi_sym(h_cu, "cuCtxCreate_v2");
+    let fn_alloc   = ffi_sym(h_cu, "cuMemAlloc_v2");
+    let fn_htod    = ffi_sym(h_cu, "cuMemcpyHtoD_v2");
+    let fn_dtoh    = ffi_sym(h_cu, "cuMemcpyDtoH_v2");
+    let fn_modload = ffi_sym(h_cu, "cuModuleLoadData");
+    let fn_modfunc = ffi_sym(h_cu, "cuModuleGetFunction");
+    let fn_launch  = ffi_sym(h_cu, "cuLaunchKernel");
+    let fn_sync    = ffi_sym(h_cu, "cuCtxSynchronize");
+    if (fn_init == 0 || fn_modload == 0 || fn_launch == 0) { return 0; }
+
+    if ((ffi_call1(fn_init, 0) & 4294967295) != 0) { return 0; }
+    let box = alloc(256);
+    mem_set64(box, 0, 0);
+    ffi_call1(fn_devcnt, box);
+    if (_cu_get_u32_v8(box, 0) <= 0) { return 0; }
+
+    mem_set64(box, 1, 0);
+    ffi_call2(fn_devget, box + 8, 0);
+    let dev = _cu_get_u32_v8(box + 8, 0);
+
+    let name_buf = alloc(128);
+    ffi_call3(fn_devname, name_buf, 120, dev);
+    mem_set64(box, 2, 0);
+    ffi_call2(fn_devmem, box + 16, dev);
+    let vram_bytes = mem_get64(box, 2);
+    if (vram_bytes < gguf_size + 67108864) { return 0; }
+
+    mem_set64(box, 3, 0);
+    if ((ffi_call3(fn_ctxnew, box + 24, 0, dev) & 4294967295) != 0) { return 0; }
+
+    # Load PTX kernels from altr_qwen_kernels_v8.ptx
+    let pf = mmap_open("altr_qwen_kernels_v8.ptx");
+    if (pf == 0) {
+        print_str("  [CUDA WARN] altr_qwen_kernels_v8.ptx not found - falling back to AVX2 CPU.\n");
+        return 0;
+    }
+    let psz = mmap_size();
+    let ptx_buf = alloc(psz + 16);
+    mem_copy(ptx_buf, pf, psz);
+    mem_set8(ptx_buf, psz, 0);
+    mmap_close(pf);
+
+    mem_set64(box, 4, 0);
+    let rm = ffi_call2(fn_modload, box + 32, ptx_buf) & 4294967295;
+    if (rm != 0) {
+        print_str("  [CUDA WARN] PTX JIT failed code="); print_int(rm); print_str(" - falling back to AVX2 CPU.\n");
+        return 0;
+    }
+    let cu_mod = mem_get64(box, 4);
+
+    mem_set64(box, 5, 0);
+    mem_set64(box, 6, 0);
+    mem_set64(box, 7, 0);
+    let r1 = ffi_call3(fn_modfunc, box + 40, cu_mod, "altr_q4k_matvec") & 4294967295;
+    let r2 = ffi_call3(fn_modfunc, box + 48, cu_mod, "altr_q6k_matvec") & 4294967295;
+    let r3 = ffi_call3(fn_modfunc, box + 56, cu_mod, "altr_argmax_f64") & 4294967295;
+    if (r1 != 0 || r2 != 0 || r3 != 0) { return 0; }
+
+    let fn_q4k    = mem_get64(box, 5);
+    let fn_q6k    = mem_get64(box, 6);
+    let fn_argmax = mem_get64(box, 7);
+    mem_set64(box, 12, 0); mem_set64(box, 13, 0);
+    mem_set64(box, 14, 0); mem_set64(box, 15, 0);
+    let r4 = ffi_call3(fn_modfunc, box + 96,  cu_mod, "altr_rmsnorm_f64") & 4294967295;
+    let r5 = ffi_call3(fn_modfunc, box + 104, cu_mod, "altr_rope_neox_f64") & 4294967295;
+    let r6 = ffi_call3(fn_modfunc, box + 112, cu_mod, "altr_swiglu_f64") & 4294967295;
+    let r7 = ffi_call3(fn_modfunc, box + 120, cu_mod, "altr_logit_mask_f64") & 4294967295;
+    if (r4 != 0 || r5 != 0 || r6 != 0 || r7 != 0) { return 0; }
+    let fn_rms    = mem_get64(box, 12);
+    let fn_rope   = mem_get64(box, 13);
+    let fn_swiglu = mem_get64(box, 14);
+    let fn_lmask  = mem_get64(box, 15);
+    mem_set64(box, 16, 0);
+    let r8 = ffi_call3(fn_modfunc, box + 128, cu_mod, "altr_flash_attn_f64") & 4294967295;
+    if (r8 != 0) { return 0; }
+    let fn_attn   = mem_get64(box, 16);
+
+    # Allocate full GGUF + activation buffers in NVIDIA VRAM!
+    print_str("  [NVIDIA RTX GPU] "); print_str(name_buf);
+    print_str(" ("); print_int(vram_bytes / 1048576); print_str(" MB VRAM) -> Uploading ");
+    print_int(gguf_size / 1048576); print_str(" MB GGUF to VRAM...\n");
+
+    mem_set64(box, 8, 0);
+    mem_set64(box, 9, 0);
+    mem_set64(box, 10, 0);
+    mem_set64(box, 11, 0);
+    if ((ffi_call2(fn_alloc, box + 64, gguf_size) & 4294967295) != 0) { return 0; }
+    if ((ffi_call2(fn_alloc, box + 72, max_x_elems * 8) & 4294967295) != 0) { return 0; }
+    if ((ffi_call2(fn_alloc, box + 80, max_y_elems * 8) & 4294967295) != 0) { return 0; }
+    if ((ffi_call2(fn_alloc, box + 88, 16) & 4294967295) != 0) { return 0; }
+
+    let d_gguf   = mem_get64(box, 8);
+    let d_x      = mem_get64(box, 9);
+    let d_y      = mem_get64(box, 10);
+    let d_out_id = mem_get64(box, 11);
+
+    if ((ffi_call3(fn_htod, d_gguf, gguf_base, gguf_size) & 4294967295) != 0) { return 0; }
+    print_str("  [NVIDIA RTX GPU] 100% MODEL RESIDENT IN VRAM! Pure ALTRON PTX Engine LIVE!\n");
+
+    mem_set64(cu_st, 1,  fn_htod);
+    mem_set64(cu_st, 2,  fn_dtoh);
+    mem_set64(cu_st, 3,  fn_launch);
+    mem_set64(cu_st, 4,  fn_sync);
+    mem_set64(cu_st, 5,  fn_q4k);
+    mem_set64(cu_st, 6,  fn_q6k);
+    mem_set64(cu_st, 7,  fn_argmax);
+    mem_set64(cu_st, 8,  d_gguf);
+    mem_set64(cu_st, 9,  d_x);
+    mem_set64(cu_st, 10, d_y);
+    mem_set64(cu_st, 11, d_out_id);
+    mem_set64(cu_st, 12, alloc(64));
+    mem_set64(cu_st, 13, alloc(64));
+    mem_set64(cu_st, 14, alloc(128));
+    mem_set64(cu_st, 15, alloc(16));
+    mem_set64(cu_st, 16, fn_rms);
+    mem_set64(cu_st, 17, fn_rope);
+    mem_set64(cu_st, 18, fn_swiglu);
+    mem_set64(cu_st, 19, fn_lmask);
+    mem_set64(cu_st, 20, fn_attn);
+    mem_set64(cu_st, 0,  1);
+    return 1;
+}
+
+# Upload x_f64 once to GPU VRAM (reuse across Q+K+V or Gate+Up!)
+fn cuda_upload_x_v8(cu_st, x_f64, cols: int) {
+    let fn_htod = mem_get64(cu_st, 1);
+    let d_x     = mem_get64(cu_st, 9);
+    ffi_call3(fn_htod, d_x, x_f64, cols * 8);
+    return 0;
+}
+
+# Run Q4_K (type=12) or Q6_K (type=14) MatVec on NVIDIA RTX GPU using already-uploaded d_x
+fn cuda_matvec_prex_v8(cu_st, w_file_off: int, w_type: int, y_f64, rows: int, cols: int) {
+    let fn_dtoh   = mem_get64(cu_st, 2);
+    let fn_launch = mem_get64(cu_st, 3);
+    let fn_sync   = mem_get64(cu_st, 4);
+    let cu_fn     = mem_get64(cu_st, 5);
+    if (w_type == 14) { cu_fn = mem_get64(cu_st, 6); }
+
+    let d_w     = mem_get64(cu_st, 8) + w_file_off;
+    let d_x     = mem_get64(cu_st, 9);
+    let d_y     = mem_get64(cu_st, 10);
+    let pbuf    = mem_get64(cu_st, 12);
+    let kparams = mem_get64(cu_st, 13);
+    let l_args  = mem_get64(cu_st, 14);
+
+    mem_set64(pbuf, 0, d_w);
+    mem_set64(pbuf, 1, d_x);
+    mem_set64(pbuf, 2, d_y);
+    _cu_set_u32_v8(pbuf + 24, 0, rows);
+    _cu_set_u32_v8(pbuf + 28, 0, cols / 256);
+
+    mem_set64(kparams, 0, pbuf);
+    mem_set64(kparams, 1, pbuf + 8);
+    mem_set64(kparams, 2, pbuf + 16);
+    mem_set64(kparams, 3, pbuf + 24);
+    mem_set64(kparams, 4, pbuf + 28);
+
+    mem_set64(l_args, 0, cu_fn);
+    mem_set64(l_args, 1, rows);
+    mem_set64(l_args, 2, 1);
+    mem_set64(l_args, 3, 1);
+    mem_set64(l_args, 4, 32);
+    mem_set64(l_args, 5, 1);
+    mem_set64(l_args, 6, 1);
+    mem_set64(l_args, 7, 0);
+    mem_set64(l_args, 8, 0);
+    mem_set64(l_args, 9, kparams);
+    mem_set64(l_args, 10, 0);
+
+    ffi_call11_arr(fn_launch, l_args);
+    ffi_call0(fn_sync);
+    ffi_call3(fn_dtoh, y_f64, d_y, rows * 8);
+    return 0;
+}
+
+# Run 151,936-Vocab LM Head MatVec + GPU Argmax -> returns 4-byte winning token ID!
+fn cuda_lm_head_argmax_v8(cu_st, out_file_off: int, out_type: int, x_f64, vocab_sz: int, dim: int) -> int {
+    cuda_upload_x_v8(cu_st, x_f64, dim);
+    let fn_dtoh   = mem_get64(cu_st, 2);
+    let fn_launch = mem_get64(cu_st, 3);
+    let fn_sync   = mem_get64(cu_st, 4);
+    let cu_mv     = mem_get64(cu_st, 6);
+    if (out_type == 12) { cu_mv = mem_get64(cu_st, 5); }
+    let cu_am     = mem_get64(cu_st, 7);
+
+    let d_w      = mem_get64(cu_st, 8) + out_file_off;
+    let d_x      = mem_get64(cu_st, 9);
+    let d_y      = mem_get64(cu_st, 10);
+    let d_out_id = mem_get64(cu_st, 11);
+    let pbuf     = mem_get64(cu_st, 12);
+    let kparams  = mem_get64(cu_st, 13);
+    let l_args   = mem_get64(cu_st, 14);
+    let h_id_box = mem_get64(cu_st, 15);
+
+    # 1. Launch 151,936 warps on RTX 3050 GPU!
+    mem_set64(pbuf, 0, d_w);
+    mem_set64(pbuf, 1, d_x);
+    mem_set64(pbuf, 2, d_y);
+    _cu_set_u32_v8(pbuf + 24, 0, vocab_sz);
+    _cu_set_u32_v8(pbuf + 28, 0, dim / 256);
+
+    mem_set64(kparams, 0, pbuf);
+    mem_set64(kparams, 1, pbuf + 8);
+    mem_set64(kparams, 2, pbuf + 16);
+    mem_set64(kparams, 3, pbuf + 24);
+    mem_set64(kparams, 4, pbuf + 28);
+
+    mem_set64(l_args, 0, cu_mv);
+    mem_set64(l_args, 1, vocab_sz);
+    mem_set64(l_args, 2, 1);
+    mem_set64(l_args, 3, 1);
+    mem_set64(l_args, 4, 32);
+    mem_set64(l_args, 5, 1);
+    mem_set64(l_args, 6, 1);
+    mem_set64(l_args, 7, 0);
+    mem_set64(l_args, 8, 0);
+    mem_set64(l_args, 9, kparams);
+    mem_set64(l_args, 10, 0);
+    ffi_call11_arr(fn_launch, l_args);
+
+    # 2. Launch GPU Argmax (256 threads) -> writes 4-byte token ID!
+    mem_set64(pbuf, 0, d_y);
+    mem_set64(pbuf, 1, d_out_id);
+    _cu_set_u32_v8(pbuf + 16, 0, vocab_sz);
+    mem_set64(kparams, 0, pbuf);
+    mem_set64(kparams, 1, pbuf + 8);
+    mem_set64(kparams, 2, pbuf + 16);
+
+    mem_set64(l_args, 0, cu_am);
+    mem_set64(l_args, 1, 1);
+    mem_set64(l_args, 4, 256);
+    ffi_call11_arr(fn_launch, l_args);
+
+    ffi_call0(fn_sync);
+    ffi_call3(fn_dtoh, h_id_box, d_out_id, 4);
+    return _cu_get_u32_v8(h_id_box, 0);
+}
+
+# v6.1 GPU-Resident SwiGLU launcher (operates directly in VRAM, zero PCIe round-trip)
+fn cuda_launch_swiglu_v6_v8(cu_st, d_gate: int, d_up: int, n_elems: int) -> int {
+    let fn_launch = mem_get64(cu_st, 3);
+    let fn_swiglu = mem_get64(cu_st, 18);
+    if (fn_swiglu == 0) { return 0; }
+    let args = mem_get64(cu_st, 12);
+    let ptrs = mem_get64(cu_st, 13);
+    let l_args = mem_get64(cu_st, 14);
+    mem_set64(args, 0, d_gate);
+    mem_set64(args, 1, d_up);
+    _cu_set_u32_v8(args, 4, n_elems);
+    mem_set64(ptrs, 0, args);
+    mem_set64(ptrs, 1, args + 8);
+    mem_set64(ptrs, 2, args + 16);
+    let grid = (n_elems + 255) / 256;
+    mem_set64(l_args, 0, fn_swiglu); mem_set64(l_args, 1, grid); mem_set64(l_args, 2, 1); mem_set64(l_args, 3, 1);
+    mem_set64(l_args, 4, 256); mem_set64(l_args, 5, 1); mem_set64(l_args, 6, 1);
+    mem_set64(l_args, 7, 0); mem_set64(l_args, 8, 0); mem_set64(l_args, 9, ptrs); mem_set64(l_args, 10, 0);
+    ffi_call11_arr(fn_launch, l_args);
+    return 1;
+}
+
+# v6.1 GPU-Resident XGrammar Logit-Mask launcher (sets disallowed logits to -1e30 in VRAM)
+fn cuda_launch_logit_mask_v6_v8(cu_st, d_logits: int, d_bitmask: int, vocab_sz: int) -> int {
+    let fn_launch = mem_get64(cu_st, 3);
+    let fn_lmask  = mem_get64(cu_st, 19);
+    if (fn_lmask == 0) { return 0; }
+    let args = mem_get64(cu_st, 12);
+    let ptrs = mem_get64(cu_st, 13);
+    let l_args = mem_get64(cu_st, 14);
+    mem_set64(args, 0, d_logits);
+    mem_set64(args, 1, d_bitmask);
+    _cu_set_u32_v8(args, 4, vocab_sz);
+    mem_set64(ptrs, 0, args);
+    mem_set64(ptrs, 1, args + 8);
+    mem_set64(ptrs, 2, args + 16);
+    let grid = (vocab_sz + 255) / 256;
+    mem_set64(l_args, 0, fn_lmask); mem_set64(l_args, 1, grid); mem_set64(l_args, 2, 1); mem_set64(l_args, 3, 1);
+    mem_set64(l_args, 4, 256); mem_set64(l_args, 5, 1); mem_set64(l_args, 6, 1);
+    mem_set64(l_args, 7, 0); mem_set64(l_args, 8, 0); mem_set64(l_args, 9, ptrs); mem_set64(l_args, 10, 0);
+    ffi_call11_arr(fn_launch, l_args);
+    return 1;
+}
+
+# v8.0 GPU-Resident Online-Softmax Attention launcher (1 block per query head)
+fn cuda_launch_flash_attn_v8(cu_st, d_out: int, d_q: int, d_kvk: int, d_kvv: int, n_heads: int, head_dim: int, kv_dim: int, kv_mul: int, seq_len: int) -> int {
+    let fn_launch = mem_get64(cu_st, 3);
+    let fn_attn   = mem_get64(cu_st, 20);
+    if (fn_attn == 0) { return 0; }
+    let args = mem_get64(cu_st, 12);
+    let ptrs = mem_get64(cu_st, 13);
+    let l_args = mem_get64(cu_st, 14);
+    mem_set64(args, 0, d_out);
+    mem_set64(args, 1, d_q);
+    mem_set64(args, 2, d_kvk);
+    mem_set64(args, 3, d_kvv);
+    _cu_set_u32_v8(args, 8, head_dim);
+    _cu_set_u32_v8(args, 9, kv_dim);
+    _cu_set_u32_v8(args, 10, kv_mul);
+    _cu_set_u32_v8(args, 11, seq_len);
+    mem_set64(ptrs, 0, args);
+    mem_set64(ptrs, 1, args + 8);
+    mem_set64(ptrs, 2, args + 16);
+    mem_set64(ptrs, 3, args + 24);
+    mem_set64(ptrs, 4, args + 32);
+    mem_set64(ptrs, 5, args + 36);
+    mem_set64(ptrs, 6, args + 40);
+    mem_set64(ptrs, 7, args + 44);
+    mem_set64(l_args, 0, fn_attn); mem_set64(l_args, 1, n_heads); mem_set64(l_args, 2, 1); mem_set64(l_args, 3, 1);
+    mem_set64(l_args, 4, head_dim); mem_set64(l_args, 5, 1); mem_set64(l_args, 6, 1);
+    mem_set64(l_args, 7, 0); mem_set64(l_args, 8, 0); mem_set64(l_args, 9, ptrs); mem_set64(l_args, 10, 0);
+    ffi_call11_arr(fn_launch, l_args);
+    return 1;
+}

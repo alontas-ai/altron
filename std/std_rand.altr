@@ -1,0 +1,27 @@
+# ==============================================================================
+# ALTRON v14.0 Module 48: Pure-ALTRON Xorshift64* PRNG
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+fn rng_init(seed: int) -> int {
+    let st = alloc(16);
+    if (seed == 0) { seed = 88172645463325252; }
+    mem_set64(st, 0, seed);
+    return st;
+}
+
+# xorshift64 needs LOGICAL right shifts (>>>); >> would smear the sign bit
+fn rng_next(st) -> int {
+    let x = mem_get64(st, 0);
+    x = x ^ (x >>> 12);
+    x = x ^ (x << 25);
+    x = x ^ (x >>> 27);
+    mem_set64(st, 0, x);
+    let y = x & 9223372036854775807;
+    return y;
+}
+
+fn rng_range(st, max_excl: int) -> int {
+    if (max_excl <= 1) { return 0; }
+    return rng_next(st) % max_excl;
+}

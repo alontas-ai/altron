@@ -1,0 +1,9 @@
+// Main file with // and /* */ comments
+import "greet_lib.altr";
+
+fn main() {
+  /* Call into -I resolved library */
+  let v = greet::magic(4.0);
+  print_str("V41_CLI_OK="); print_f64(v); print_str("\n");
+  return 0;
+}

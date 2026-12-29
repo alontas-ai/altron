@@ -1,0 +1,141 @@
+# ==============================================================================
+# ALTRON v18.0 Module 81: ALTR_Q4_0 Quantization & Hardware AVX2/FMA3 Reference
+# Exact 20-byte Block Layout: [0..3]=f32 scale, [4..19]=u8 qs[16] (32 nibbles)
+# Matches alontas_q4_gemv sm_86 PTX kernel using native hardware VFMADD231PS
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+fn q4_wr32(buf: int, off: int, v: int) {
+    mem_set8(buf, off, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+    mem_set8(buf, off + 2, (v >> 16) & 255);
+    mem_set8(buf, off + 3, (v >> 24) & 255);
+}
+
+fn q4_rd32(buf: int, off: int) -> int {
+    let b0 = mem_get8(buf, off) & 255;
+    let b1 = mem_get8(buf, off + 1) & 255;
+    let b2 = mem_get8(buf, off + 2) & 255;
+    let b3 = mem_get8(buf, off + 3) & 255;
+    return b0 + (b1 << 8) + (b2 << 16) + (b3 << 24);
+}
+
+# Exact IEEE-754 f32 bit LUT for signed 4-bit nibbles (nib - 8) in [-8.0f .. +7.0f]
+fn q4_build_nibble_lut() -> int {
+    let lut = alloc(128);
+    mem_set64(lut, 0,  3238002688); # -8.0f
+    mem_set64(lut, 1,  3235905536); # -7.0f
+    mem_set64(lut, 2,  3233808384); # -6.0f
+    mem_set64(lut, 3,  3231711232); # -5.0f
+    mem_set64(lut, 4,  3229614080); # -4.0f
+    mem_set64(lut, 5,  3225419776); # -3.0f
+    mem_set64(lut, 6,  3221225472); # -2.0f
+    mem_set64(lut, 7,  3212836864); # -1.0f
+    mem_set64(lut, 8,  0);          #  0.0f
+    mem_set64(lut, 9,  1065353216); # +1.0f
+    mem_set64(lut, 10, 1073741824); # +2.0f
+    mem_set64(lut, 11, 1077936128); # +3.0f
+    mem_set64(lut, 12, 1082130432); # +4.0f
+    mem_set64(lut, 13, 1084227584); # +5.0f
+    mem_set64(lut, 14, 1086324736); # +6.0f
+    mem_set64(lut, 15, 1088421888); # +7.0f
+    return lut;
+}
+
+# Fills deterministic ALTR_Q4_0 matrix W[rows, cols] (20 bytes per 32-weight block)
+# and deterministic f32 input vector x[cols] (values in {0.03125, 0.0625, 0.125, 0.25})
+fn q4_fill_deterministic(W_buf: int, x_buf: int, rows: int, cols: int) {
+    let blocks = cols / 32;
+    let scales = alloc(32);
+    mem_set64(scales, 0, 1023410176); # 0.03125f
+    mem_set64(scales, 1, 1031798784); # 0.0625f
+    mem_set64(scales, 2, 1040187392); # 0.125f
+    mem_set64(scales, 3, 1048576000); # 0.25f
+
+    let seed = 1337;
+    for (let i = 0; i < cols; i += 1) {
+        seed = (seed * 1103515245 + 12345) & 2147483647;
+        let idx = (seed >> 16) & 3;
+        let xb = mem_get64(scales, idx);
+        if (((seed >> 20) & 1) == 1) { xb = xb ^ 2147483648; }
+        q4_wr32(x_buf, i * 4, xb);
+    }
+
+    for (let r = 0; r < rows; r += 1) {
+        let row_off = r * blocks * 20;
+        for (let b = 0; b < blocks; b += 1) {
+            let boff = row_off + b * 20;
+            seed = (seed * 1103515245 + 12345) & 2147483647;
+            q4_wr32(W_buf, boff, mem_get64(scales, (seed >> 16) & 3));
+            for (let w = 0; w < 4; w += 1) {
+                seed = (seed * 1103515245 + 12345) & 2147483647;
+                let lo = (seed >> 8) & 65535;
+                seed = (seed * 1103515245 + 12345) & 2147483647;
+                let hi = (seed >> 8) & 65535;
+                q4_wr32(W_buf, boff + 4 + w * 4, lo + (hi << 16));
+            }
+        }
+    }
+}
+
+# Hardware AVX2/FMA3 Quantized CPU Reference GEMV matching alontas_q4_gemv PTX
+# Requires cols % 256 == 0 (e.g. 2048 -> 64 blocks -> 8 YMM chunks for outer dot)
+fn q4_gemv_cpu_avx2(W_buf: int, x_buf: int, y_out: int, rows: int, cols: int) {
+    let blocks = cols / 32;
+    let lut = q4_build_nibble_lut();
+    let w_tmp = alloc(128);          # 32 f32 unpacked block weights
+    let b_dots = alloc(blocks * 4);  # per-block f32 dot products
+    let b_scls = alloc(blocks * 4);  # per-block f32 scales
+    let outer_chunks = blocks / 8;
+
+    for (let r = 0; r < rows; r += 1) {
+        let row_off = r * blocks * 20;
+        for (let b = 0; b < blocks; b += 1) {
+            let boff = row_off + b * 20;
+            q4_wr32(b_scls, b * 4, q4_rd32(W_buf, boff));
+            for (let w = 0; w < 4; w += 1) {
+                let word = q4_rd32(W_buf, boff + 4 + w * 4);
+                let base_k = w * 8;
+                for (let k = 0; k < 8; k += 1) {
+                    let nib = word & 15;
+                    word = word >> 4;
+                    q4_wr32(w_tmp, (base_k + k) * 4, mem_get64(lut, nib));
+                }
+            }
+            let bdot = avx2_dot_f32(w_tmp, x_buf + b * 128, 4);
+            q4_wr32(b_dots, b * 4, bdot);
+        }
+        let y_bits = avx2_dot_f32(b_dots, b_scls, outer_chunks);
+        q4_wr32(y_out, r * 4, y_bits);
+    }
+}
+
+# Hardware AVX2 max |a[i] - b[i]| returning IEEE-754 f32 bits (positive monotonic u32!)
+# Compare against 953267991 (0x38D1B717 = 1e-4f)
+fn q4_max_abs_err_bits(a_buf: int, b_buf: int, n: int) -> int {
+    let va = alloc(32);
+    let vb = alloc(32);
+    let vd = alloc(32);
+    let max_bits = 0;
+    let i = 0;
+    while (i < n) {
+        for (let k = 0; k < 8; k += 1) {
+            if (i + k < n) {
+                q4_wr32(va, k * 4, q4_rd32(a_buf, (i + k) * 4));
+                q4_wr32(vb, k * 4, q4_rd32(b_buf, (i + k) * 4) ^ 2147483648);
+            } else {
+                q4_wr32(va, k * 4, 0);
+                q4_wr32(vb, k * 4, 0);
+            }
+        }
+        avx2_add8_f32(va, vb, vd);
+        for (let k = 0; k < 8; k += 1) {
+            if (i + k < n) {
+                let ab = q4_rd32(vd, k * 4) & 2147483647;
+                if (ab > max_bits) { max_bits = ab; }
+            }
+        }
+        i += 8;
+    }
+    return max_bits;
+}

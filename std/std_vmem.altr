@@ -1,0 +1,42 @@
+# ALTRON v2 Standard Library: std_vmem.altr
+# OS-Level Multi-GB Memory Allocation (VirtualAlloc/VirtualFree) + Arena Allocator
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+
+struct Arena {
+    base
+    cap
+    used
+}
+
+fn arena_create(cap_bytes) {
+    let a = alloc(sizeof(Arena));
+    let mem = valloc(cap_bytes);
+    a.base = mem;
+    a.cap = cap_bytes;
+    a.used = 0;
+    return a;
+}
+
+fn arena_alloc(a, nbytes) {
+    let aligned = (nbytes + 7) & (0 - 8);
+    let cur = a.used;
+    if (cur + aligned > a.cap) { return 0; }
+    let ptr = a.base + cur;
+    a.used = cur + aligned;
+    return ptr;
+}
+
+fn arena_reset(a) {
+    a.used = 0;
+    return 0;
+}
+
+fn arena_destroy(a) {
+    if (a.base != 0) {
+        vfree(a.base);
+        a.base = 0;
+        a.cap = 0;
+        a.used = 0;
+    }
+    return 0;
+}

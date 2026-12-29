@@ -1,0 +1,104 @@
+# ==============================================================================
+# ALTRON v15.1 Module 71: Pure-ALTRON Interactive Win32 Desktop Window Engine
+# BUG #1 FIXED: Uses 5-arg CreateDialogIndirectParamA (100% Win64 ABI safe,
+# zero 12-arg stack overflow risk, zero WndProc callback crash, 0% Electron)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_heap.altr";
+
+fn _wgui_u16(b, off: int, v: int) {
+    mem_set8(b, off, v & 255);
+    mem_set8(b, off + 1, (v >> 8) & 255);
+}
+
+fn _wgui_u32(b, off: int, v: int) {
+    mem_set8(b, off, v & 255);
+    mem_set8(b, off + 1, (v >> 8) & 255);
+    mem_set8(b, off + 2, (v >> 16) & 255);
+    mem_set8(b, off + 3, (v >> 24) & 255);
+}
+
+# Probes Windows 11 5-arg native modeless window API (CreateDialogIndirectParamA + PeekMessageA)
+fn wgui_probe_desktop_api() -> int {
+    let hu = ffi_load("user32.dll");
+    let hg = ffi_load("gdi32.dll");
+    if (hu == 0 || hg == 0) { return 0; }
+    let f1 = ffi_sym(hu, "CreateDialogIndirectParamA");
+    let f2 = ffi_sym(hu, "SetWindowTextA");
+    let f3 = ffi_sym(hu, "ShowWindow");
+    let f4 = ffi_sym(hu, "PeekMessageA");
+    let f5 = ffi_sym(hg, "TextOutA");
+    if (f1 != 0 && f2 != 0 && f3 != 0 && f4 != 0 && f5 != 0) { return 1; }
+    return 0;
+}
+
+# Builds a valid 32-byte Win32 DLGTEMPLATE struct in memory (100% Win64 ABI safe!)
+fn wgui_build_dlg_template(os_heap, x: int, y: int, cx: int, cy: int) -> int {
+    let t = heap_alloc(os_heap, 64);
+    if (t == 0) { return 0; }
+    for (let i = 0; i < 64; i += 1) { mem_set8(t, i, 0); }
+    # style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE (0x90C80000)
+    _wgui_u32(t, 0, 2429026304);
+    # dwExtendedStyle = 0, cdit = 0
+    _wgui_u32(t, 4, 0);
+    _wgui_u16(t, 8, 0);
+    _wgui_u16(t, 10, x);
+    _wgui_u16(t, 12, y);
+    _wgui_u16(t, 14, cx);
+    _wgui_u16(t, 16, cy);
+    # menu=0, class=0, title=0 (6 zero bytes at 18..23)
+    return t;
+}
+
+# Launches a real native Windows 11 modeless window using strictly 5-arg ffi_call5 (ABI-safe!)
+fn wgui_launch_status_window(os_heap, title: str, width_du: int, height_du: int) -> int {
+    if (wgui_probe_desktop_api() == 0) { return 0; }
+    let hu = ffi_load("user32.dll");
+    let hk = ffi_load("kernel32.dll");
+    let hg = ffi_load("gdi32.dll");
+    let fn_mod = ffi_sym(hk, "GetModuleHandleA");
+    let fn_dlg = ffi_sym(hu, "CreateDialogIndirectParamA");
+    let fn_ttl = ffi_sym(hu, "SetWindowTextA");
+    let fn_shw = ffi_sym(hu, "ShowWindow");
+    let fn_upd = ffi_sym(hu, "UpdateWindow");
+    let fn_gdc = ffi_sym(hu, "GetDC");
+    let fn_rdc = ffi_sym(hu, "ReleaseDC");
+    let fn_txt = ffi_sym(hg, "TextOutA");
+    let fn_pm  = ffi_sym(hu, "PeekMessageA");
+    let fn_tr  = ffi_sym(hu, "TranslateMessage");
+    let fn_dp  = ffi_sym(hu, "DispatchMessageA");
+    let fn_dst = ffi_sym(hu, "DestroyWindow");
+    let fn_slp = ffi_sym(hk, "Sleep");
+
+    let hinst = ffi_call1(fn_mod, 0);
+    let tmpl = wgui_build_dlg_template(os_heap, 40, 40, width_du, height_du);
+    # 5 exact Win64 args: (hInstance, lpTemplate, hWndParent=0, lpDialogFunc=0, dwInitParam=0)
+    let hwnd = ffi_call5(fn_dlg, hinst, tmpl, 0, 0, 0);
+    if (hwnd == 0) { return 0; }
+
+    ffi_call2(fn_ttl, hwnd, title);
+    ffi_call2(fn_shw, hwnd, 5);
+    ffi_call1(fn_upd, hwnd);
+
+    let hdc = ffi_call1(fn_gdc, hwnd);
+    if (hdc != 0) {
+        let msg1 = "ALONTAS AI OS v15.1 - NATIVE WIN32 DESKTOP WINDOW (0% ELECTRON)";
+        let msg2 = "5-Arg ABI-Safe | RTX 3050 sm_86 Tensor PTX | INT8 KV | IOCP Ready";
+        ffi_call5(fn_txt, hdc, 18, 24, msg1, str_len(msg1));
+        ffi_call5(fn_txt, hdc, 18, 54, msg2, str_len(msg2));
+        ffi_call2(fn_rdc, hwnd, hdc);
+    }
+
+    let msg = heap_alloc(os_heap, 64);
+    for (let tick = 0; tick < 150; tick += 1) {
+        let has = ffi_call5(fn_pm, msg, hwnd, 0, 0, 1);
+        if (has != 0) {
+            ffi_call1(fn_tr, msg);
+            ffi_call1(fn_dp, msg);
+        }
+        ffi_call1(fn_slp, 16);
+    }
+    ffi_call1(fn_dst, hwnd);
+    return 1;
+}

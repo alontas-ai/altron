@@ -1,0 +1,496 @@
+# ==============================================================================
+# ALTRON v18.0 Standard Library — Module 89: std_slh_dsa.altr (ALTRE v2.1)
+# NIST FIPS 205 SLH-DSA-SHAKE-128f (Stateless Hash-Based Post-Quantum Signatures)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_pqc_fips.altr";
+
+# ==============================================================================
+# 3. EXACT NIST FIPS 205 SLH-DSA-SHAKE-128f (STATELESS POST-QUANTUM SIGNATURES)
+# Parameters: n=16, h=66, d=22, hp=3, a=6, k=33, w=16, len=35, m=34
+# Sizes: pk=32 B, sk=64 B, sig=17088 B (100% SHAKE256, zero custom algebra)
+# ==============================================================================
+fn _slh_adrs_set_type(adrs: int, typ: int) {
+    pqc_wr32_be(adrs, 16, typ);
+    let i = 20;
+    while (i < 32) { mem_set8(adrs, i, 0); i = i + 1; }
+}
+
+fn _slh_adrs_init(adrs: int, layer: int, tree: int, typ: int, kp: int) {
+    let i = 0;
+    while (i < 32) { mem_set8(adrs, i, 0); i = i + 1; }
+    pqc_wr32_be(adrs, 0, layer);
+    pqc_wr64_be(adrs, 8, tree);
+    pqc_wr32_be(adrs, 16, typ);
+    pqc_wr32_be(adrs, 20, kp);
+}
+
+# T_l / F / H / PRF unified helper: SHAKE256(pk_seed[16] || adrs[32] || data[dlen], 16)
+fn _slh_t(kctx: int, tmp: int, pk_seed: int, adrs: int, data: int, dlen: int, out16: int) {
+    pqc_memcpy(tmp, 0, pk_seed, 0, 16);
+    pqc_memcpy(tmp, 16, adrs, 0, 32);
+    pqc_memcpy(tmp, 48, data, 0, dlen);
+    keccak_sponge_ctx(kctx, tmp, 48 + dlen, 136, 31, out16, 16);
+}
+
+fn _slh_chain(kctx: int, tmp: int, x16: int, start_i: int, steps: int, pk_seed: int, adrs: int, out16: int) {
+    pqc_memcpy(out16, 0, x16, 0, 16);
+    let j = start_i;
+    while (j < start_i + steps) {
+        pqc_wr32_be(adrs, 28, j);
+        _slh_t(kctx, tmp, pk_seed, adrs, out16, 16, out16);
+        j = j + 1;
+    }
+}
+
+fn _slh_wots_digits(msg16: int, dig35: int) {
+    let csum = 0;
+    let i = 0;
+    while (i < 16) {
+        let b = mem_get8(msg16, i) & 255;
+        let hi = (b >>> 4) & 15;
+        let lo = b & 15;
+        mem_set8(dig35, 2 * i, hi);
+        mem_set8(dig35, 2 * i + 1, lo);
+        csum = csum + (15 - hi) + (15 - lo);
+        i = i + 1;
+    }
+    mem_set8(dig35, 32, (csum >>> 8) & 15);
+    mem_set8(dig35, 33, (csum >>> 4) & 15);
+    mem_set8(dig35, 34, csum & 15);
+}
+
+fn _slh_wots_pkGen(kctx: int, tmp: int, sk_seed: int, pk_seed: int, adrs: int, out16: int) {
+    let sk_adrs = valloc(32);
+    let pk_adrs = valloc(32);
+    let wbuf = valloc(560); # 35 * 16
+    let sk_i = valloc(16);
+
+    pqc_memcpy(sk_adrs, 0, adrs, 0, 32);
+    _slh_adrs_set_type(sk_adrs, 5);
+    pqc_memcpy(sk_adrs, 20, adrs, 20, 4);
+
+    let i = 0;
+    while (i < 35) {
+        pqc_wr32_be(sk_adrs, 24, i);
+        _slh_t(kctx, tmp, pk_seed, sk_adrs, sk_seed, 16, sk_i);
+        pqc_wr32_be(adrs, 24, i);
+        _slh_chain(kctx, tmp, sk_i, 0, 15, pk_seed, adrs, wbuf + i * 16);
+        i = i + 1;
+    }
+    pqc_memcpy(pk_adrs, 0, adrs, 0, 32);
+    _slh_adrs_set_type(pk_adrs, 1);
+    pqc_memcpy(pk_adrs, 20, adrs, 20, 4);
+    _slh_t(kctx, tmp, pk_seed, pk_adrs, wbuf, 560, out16);
+
+    mem_zero_wipe(sk_i, 16);
+    vfree(sk_adrs); vfree(pk_adrs); vfree(wbuf); vfree(sk_i);
+}
+
+fn _slh_wots_sign(kctx: int, tmp: int, msg16: int, sk_seed: int, pk_seed: int, adrs: int, sig560: int) {
+    let dig35 = valloc(36);
+    let sk_adrs = valloc(32);
+    let sk_i = valloc(16);
+    _slh_wots_digits(msg16, dig35);
+
+    pqc_memcpy(sk_adrs, 0, adrs, 0, 32);
+    _slh_adrs_set_type(sk_adrs, 5);
+    pqc_memcpy(sk_adrs, 20, adrs, 20, 4);
+
+    let i = 0;
+    while (i < 35) {
+        pqc_wr32_be(sk_adrs, 24, i);
+        _slh_t(kctx, tmp, pk_seed, sk_adrs, sk_seed, 16, sk_i);
+        pqc_wr32_be(adrs, 24, i);
+        _slh_chain(kctx, tmp, sk_i, 0, mem_get8(dig35, i) & 15, pk_seed, adrs, sig560 + i * 16);
+        i = i + 1;
+    }
+    mem_zero_wipe(sk_i, 16);
+    vfree(dig35); vfree(sk_adrs); vfree(sk_i);
+}
+
+fn _slh_wots_pkFromSig(kctx: int, tmp: int, sig560: int, msg16: int, pk_seed: int, adrs: int, out16: int) {
+    let dig35 = valloc(36);
+    let pk_adrs = valloc(32);
+    let wbuf = valloc(560);
+    _slh_wots_digits(msg16, dig35);
+
+    let i = 0;
+    while (i < 35) {
+        let d = mem_get8(dig35, i) & 15;
+        pqc_wr32_be(adrs, 24, i);
+        _slh_chain(kctx, tmp, sig560 + i * 16, d, 15 - d, pk_seed, adrs, wbuf + i * 16);
+        i = i + 1;
+    }
+    pqc_memcpy(pk_adrs, 0, adrs, 0, 32);
+    _slh_adrs_set_type(pk_adrs, 1);
+    pqc_memcpy(pk_adrs, 20, adrs, 20, 4);
+    _slh_t(kctx, tmp, pk_seed, pk_adrs, wbuf, 560, out16);
+
+    vfree(dig35); vfree(pk_adrs); vfree(wbuf);
+}
+
+# Iterative bottom-up XMSS tree (hp=3 -> 8 leaves) computing root and optional auth path
+fn _slh_xmss_tree(kctx: int, tmp: int, sk_seed: int, pk_seed: int, adrs: int, want_auth: int, leaf_idx: int, root16: int, auth48: int) {
+    let nodes = valloc(128); # 8 * 16
+    let cur_adrs = valloc(32);
+    let pair32 = valloc(32);
+
+    # Level 0: 8 WOTS+ public keys
+    let i = 0;
+    while (i < 8) {
+        pqc_memcpy(cur_adrs, 0, adrs, 0, 32);
+        _slh_adrs_set_type(cur_adrs, 0);
+        pqc_wr32_be(cur_adrs, 20, i);
+        _slh_wots_pkGen(kctx, tmp, sk_seed, pk_seed, cur_adrs, nodes + i * 16);
+        i = i + 1;
+    }
+    if (want_auth == 1) {
+        pqc_memcpy(auth48, 0, nodes, (leaf_idx ^ 1) * 16, 16);
+    }
+
+    # Levels 1..3
+    let level_cnt = 4;
+    let z = 1;
+    while (z <= 3) {
+        i = 0;
+        while (i < level_cnt) {
+            pqc_memcpy(cur_adrs, 0, adrs, 0, 32);
+            _slh_adrs_set_type(cur_adrs, 2);
+            pqc_wr32_be(cur_adrs, 24, z);
+            pqc_wr32_be(cur_adrs, 28, i);
+            pqc_memcpy(pair32, 0, nodes, (2 * i) * 16, 16);
+            pqc_memcpy(pair32, 16, nodes, (2 * i + 1) * 16, 16);
+            _slh_t(kctx, tmp, pk_seed, cur_adrs, pair32, 32, nodes + i * 16);
+            i = i + 1;
+        }
+        if (want_auth == 1 && z < 3) {
+            let sib = ((leaf_idx >>> z) ^ 1);
+            pqc_memcpy(auth48, z * 16, nodes, sib * 16, 16);
+        }
+        level_cnt = level_cnt / 2;
+        z = z + 1;
+    }
+    pqc_memcpy(root16, 0, nodes, 0, 16);
+    vfree(nodes); vfree(cur_adrs); vfree(pair32);
+}
+
+fn _slh_xmss_pkFromSig(kctx: int, tmp: int, idx: int, sig608: int, msg16: int, pk_seed: int, adrs: int, out16: int) {
+    let cur_adrs = valloc(32);
+    let pair32 = valloc(32);
+    pqc_memcpy(cur_adrs, 0, adrs, 0, 32);
+    _slh_adrs_set_type(cur_adrs, 0);
+    pqc_wr32_be(cur_adrs, 20, idx);
+    _slh_wots_pkFromSig(kctx, tmp, sig608, msg16, pk_seed, cur_adrs, out16);
+
+    _slh_adrs_set_type(cur_adrs, 2);
+    let tree_idx = idx;
+    let k = 0;
+    while (k < 3) {
+        pqc_wr32_be(cur_adrs, 24, k + 1);
+        let ak = sig608 + 560 + k * 16;
+        if (((idx >>> k) & 1) == 0) {
+            tree_idx = tree_idx >>> 1;
+            pqc_wr32_be(cur_adrs, 28, tree_idx);
+            pqc_memcpy(pair32, 0, out16, 0, 16);
+            pqc_memcpy(pair32, 16, ak, 0, 16);
+        } else {
+            tree_idx = (tree_idx - 1) >>> 1;
+            pqc_wr32_be(cur_adrs, 28, tree_idx);
+            pqc_memcpy(pair32, 0, ak, 0, 16);
+            pqc_memcpy(pair32, 16, out16, 0, 16);
+        }
+        _slh_t(kctx, tmp, pk_seed, cur_adrs, pair32, 32, out16);
+        k = k + 1;
+    }
+    vfree(cur_adrs); vfree(pair32);
+}
+
+fn _slh_base2b_6(md25: int, idx33: int) {
+    let bits = 0;
+    let total = 0;
+    let pos = 0;
+    let i = 0;
+    while (i < 33) {
+        while (bits < 6) {
+            total = (total << 8) | (mem_get8(md25, pos) & 255);
+            pos = pos + 1;
+            bits = bits + 8;
+        }
+        bits = bits - 6;
+        mem_set8(idx33, i, (total >>> bits) & 63);
+        i = i + 1;
+    }
+}
+
+# Iterative bottom-up FORS tree (a=6 -> 64 leaves) for tree_i (0..32)
+fn _slh_fors_tree_sign(kctx: int, tmp: int, tree_i: int, sel_leaf: int, sk_seed: int, pk_seed: int, adrs: int, out_sig112: int) {
+    let nodes = valloc(1024); # 64 * 16
+    let sk_adrs = valloc(32);
+    let cur_adrs = valloc(32);
+    let pair32 = valloc(32);
+    let sk_val = valloc(16);
+
+    pqc_memcpy(sk_adrs, 0, adrs, 0, 32);
+    _slh_adrs_set_type(sk_adrs, 6);
+    pqc_memcpy(sk_adrs, 20, adrs, 20, 4);
+
+    pqc_memcpy(cur_adrs, 0, adrs, 0, 32);
+    let base_idx = tree_i * 64;
+    let i = 0;
+    while (i < 64) {
+        pqc_wr32_be(sk_adrs, 28, base_idx + i);
+        _slh_t(kctx, tmp, pk_seed, sk_adrs, sk_seed, 16, sk_val);
+        if (i == sel_leaf) {
+            pqc_memcpy(out_sig112, 0, sk_val, 0, 16);
+        }
+        pqc_wr32_be(cur_adrs, 24, 0);
+        pqc_wr32_be(cur_adrs, 28, base_idx + i);
+        _slh_t(kctx, tmp, pk_seed, cur_adrs, sk_val, 16, nodes + i * 16);
+        i = i + 1;
+    }
+    # Auth[0]
+    pqc_memcpy(out_sig112, 16, nodes, (sel_leaf ^ 1) * 16, 16);
+
+    let level_cnt = 32;
+    let z = 1;
+    while (z <= 6) {
+        let base_z = tree_i * level_cnt;
+        i = 0;
+        while (i < level_cnt) {
+            pqc_wr32_be(cur_adrs, 24, z);
+            pqc_wr32_be(cur_adrs, 28, base_z + i);
+            pqc_memcpy(pair32, 0, nodes, (2 * i) * 16, 16);
+            pqc_memcpy(pair32, 16, nodes, (2 * i + 1) * 16, 16);
+            _slh_t(kctx, tmp, pk_seed, cur_adrs, pair32, 32, nodes + i * 16);
+            i = i + 1;
+        }
+        if (z < 6) {
+            let sib = (sel_leaf >>> z) ^ 1;
+            pqc_memcpy(out_sig112, 16 + z * 16, nodes, sib * 16, 16);
+        }
+        level_cnt = level_cnt / 2;
+        z = z + 1;
+    }
+    mem_zero_wipe(sk_val, 16);
+    vfree(nodes); vfree(sk_adrs); vfree(cur_adrs); vfree(pair32); vfree(sk_val);
+}
+
+fn _slh_fors_pkFromSig(kctx: int, tmp: int, sig_fors: int, md25: int, pk_seed: int, adrs: int, out16: int) {
+    let idx33 = valloc(36);
+    let roots = valloc(528); # 33 * 16
+    let cur_adrs = valloc(32);
+    let pk_adrs = valloc(32);
+    let pair32 = valloc(32);
+    let node16 = valloc(16);
+    _slh_base2b_6(md25, idx33);
+
+    let i = 0;
+    while (i < 33) {
+        let idx_i = mem_get8(idx33, i) & 63;
+        let stride_off = i * 112;
+        pqc_memcpy(cur_adrs, 0, adrs, 0, 32);
+        let cur_idx = i * 64 + idx_i;
+        pqc_wr32_be(cur_adrs, 24, 0);
+        pqc_wr32_be(cur_adrs, 28, cur_idx);
+        _slh_t(kctx, tmp, pk_seed, cur_adrs, sig_fors + stride_off, 16, node16);
+
+        let j = 0;
+        while (j < 6) {
+            pqc_wr32_be(cur_adrs, 24, j + 1);
+            let aj = sig_fors + stride_off + 16 + j * 16;
+            if (((idx_i >>> j) & 1) == 0) {
+                cur_idx = cur_idx >>> 1;
+                pqc_wr32_be(cur_adrs, 28, cur_idx);
+                pqc_memcpy(pair32, 0, node16, 0, 16);
+                pqc_memcpy(pair32, 16, aj, 0, 16);
+            } else {
+                cur_idx = (cur_idx - 1) >>> 1;
+                pqc_wr32_be(cur_adrs, 28, cur_idx);
+                pqc_memcpy(pair32, 0, aj, 0, 16);
+                pqc_memcpy(pair32, 16, node16, 0, 16);
+            }
+            _slh_t(kctx, tmp, pk_seed, cur_adrs, pair32, 32, node16);
+            j = j + 1;
+        }
+        pqc_memcpy(roots, i * 16, node16, 0, 16);
+        i = i + 1;
+    }
+    pqc_memcpy(pk_adrs, 0, adrs, 0, 32);
+    _slh_adrs_set_type(pk_adrs, 4);
+    pqc_memcpy(pk_adrs, 20, adrs, 20, 4);
+    _slh_t(kctx, tmp, pk_seed, pk_adrs, roots, 528, out16);
+
+    vfree(idx33); vfree(roots); vfree(cur_adrs); vfree(pk_adrs); vfree(pair32); vfree(node16);
+}
+
+# Exact FIPS 205 Algorithm 18: slh_keygen_internal(sk_seed[16], sk_prf[16], pk_seed[16]) -> pk[32], sk[64]
+fn slh_dsa_128f_keygen_internal(sk_seed: int, sk_prf: int, pk_seed: int, pk32: int, sk64: int) -> int {
+    let kctx = valloc(1024);
+    let tmp = valloc(640);
+    let adrs = valloc(32);
+    let pk_root = valloc(16);
+    keccak_ctx_init(kctx);
+
+    _slh_adrs_init(adrs, 21, 0, 0, 0);
+    _slh_xmss_tree(kctx, tmp, sk_seed, pk_seed, adrs, 0, 0, pk_root, 0);
+
+    pqc_memcpy(pk32, 0, pk_seed, 0, 16);
+    pqc_memcpy(pk32, 16, pk_root, 0, 16);
+    pqc_memcpy(sk64, 0, sk_seed, 0, 16);
+    pqc_memcpy(sk64, 16, sk_prf, 0, 16);
+    pqc_memcpy(sk64, 32, pk_seed, 0, 16);
+    pqc_memcpy(sk64, 48, pk_root, 0, 16);
+
+    mem_zero_wipe(kctx + 576, 440); mem_zero_wipe(tmp, 640);
+    vfree(kctx); vfree(tmp); vfree(adrs); vfree(pk_root);
+    return 1;
+}
+
+# Production SLH-DSA-SHAKE-128f KeyGen (strict CSPRNG hard-abort on failure!)
+fn slh_dsa_128f_keygen(pk32: int, sk64: int) -> int {
+    let rnd48 = valloc(48);
+    if (csprng_fill(rnd48, 48) != 0) { vfree(rnd48); return 0 - 1; }
+    let rc = slh_dsa_128f_keygen_internal(rnd48, rnd48 + 16, rnd48 + 32, pk32, sk64);
+    mem_zero_wipe(rnd48, 48);
+    vfree(rnd48);
+    return rc;
+}
+
+# Exact FIPS 205 Algorithm 19: slh_sign_internal(msg, mlen, sk64, addrnd16) -> sig17088
+fn slh_dsa_128f_sign_internal(msg: int, mlen: int, sk64: int, addrnd16: int, sig17088: int) -> int {
+    let kctx = valloc(1024);
+    let tmp = valloc(640);
+    let adrs = valloc(32);
+    let prf_in = valloc(32 + mlen);
+    let hmsg_in = valloc(48 + mlen);
+    let digest = valloc(34);
+    let idx33 = valloc(36);
+    let root16 = valloc(16);
+    let dummy_root = valloc(16);
+    keccak_ctx_init(kctx);
+
+    let sk_seed = sk64;
+    let sk_prf = sk64 + 16;
+    let pk_seed = sk64 + 32;
+    let pk_root = sk64 + 48;
+
+    # R = PRF_msg(sk_prf || addrnd || msg)
+    pqc_memcpy(prf_in, 0, sk_prf, 0, 16);
+    pqc_memcpy(prf_in, 16, addrnd16, 0, 16);
+    pqc_memcpy(prf_in, 32, msg, 0, mlen);
+    keccak_sponge_ctx(kctx, prf_in, 32 + mlen, 136, 31, sig17088, 16);
+
+    # digest = H_msg(R || pk_seed || pk_root || msg, 34)
+    pqc_memcpy(hmsg_in, 0, sig17088, 0, 16);
+    pqc_memcpy(hmsg_in, 16, pk_seed, 0, 16);
+    pqc_memcpy(hmsg_in, 32, pk_root, 0, 16);
+    pqc_memcpy(hmsg_in, 48, msg, 0, mlen);
+    keccak_sponge_ctx(kctx, hmsg_in, 48 + mlen, 136, 31, digest, 34);
+
+    let mask63 = pqc_u64(2147483647, 4294967295);
+    let idx_tree = pqc_rd64_be(digest, 25) & mask63;
+    let idx_leaf = mem_get8(digest, 33) & 7;
+
+    # FORS sign (33 trees * 112 B = 3696 B at offset 16)
+    _slh_adrs_init(adrs, 0, idx_tree, 3, idx_leaf);
+    _slh_base2b_6(digest, idx33);
+    let i = 0;
+    while (i < 33) {
+        _slh_fors_tree_sign(kctx, tmp, i, mem_get8(idx33, i) & 63, sk_seed, pk_seed, adrs, sig17088 + 16 + i * 112);
+        i = i + 1;
+    }
+    _slh_fors_pkFromSig(kctx, tmp, sig17088 + 16, digest, pk_seed, adrs, root16);
+
+    # Hypertree sign (22 layers * 608 B = 13376 B at offset 3712)
+    let j = 0;
+    while (j < 22) {
+        let xoff = 3712 + j * 608;
+        _slh_adrs_init(adrs, j, idx_tree, 0, idx_leaf);
+        _slh_wots_sign(kctx, tmp, root16, sk_seed, pk_seed, adrs, sig17088 + xoff);
+        _slh_xmss_tree(kctx, tmp, sk_seed, pk_seed, adrs, 1, idx_leaf, dummy_root, sig17088 + xoff + 560);
+        _slh_xmss_pkFromSig(kctx, tmp, idx_leaf, sig17088 + xoff, root16, pk_seed, adrs, root16);
+        idx_leaf = idx_tree & 7;
+        idx_tree = idx_tree >>> 3;
+        j = j + 1;
+    }
+
+    mem_zero_wipe(prf_in, 32 + mlen); mem_zero_wipe(kctx + 576, 440); mem_zero_wipe(tmp, 640);
+    vfree(kctx); vfree(tmp); vfree(adrs); vfree(prf_in); vfree(hmsg_in);
+    vfree(digest); vfree(idx33); vfree(root16); vfree(dummy_root);
+    return 1;
+}
+
+# Exact FIPS 205 Algorithm 22 Pure Mode (ctx=""): M' = 0x00 || 0x00 || M (OpenSSL 3.5.5 interoperable!)
+fn slh_dsa_128f_sign_pure_internal(msg: int, mlen: int, sk64: int, addrnd16: int, sig17088: int) -> int {
+    let mprime = valloc(mlen + 2);
+    mem_set8(mprime, 0, 0);
+    mem_set8(mprime, 1, 0);
+    pqc_memcpy(mprime, 2, msg, 0, mlen);
+    let rc = slh_dsa_128f_sign_internal(mprime, mlen + 2, sk64, addrnd16, sig17088);
+    mem_zero_wipe(mprime, mlen + 2);
+    vfree(mprime);
+    return rc;
+}
+
+# Production SLH-DSA-SHAKE-128f Pure Sign (strict CSPRNG hard-abort on failure!)
+fn slh_dsa_128f_sign(msg: int, mlen: int, sk64: int, sig17088: int) -> int {
+    let addrnd = valloc(16);
+    if (csprng_fill(addrnd, 16) != 0) { vfree(addrnd); return 0 - 1; }
+    let rc = slh_dsa_128f_sign_pure_internal(msg, mlen, sk64, addrnd, sig17088);
+    mem_zero_wipe(addrnd, 16);
+    vfree(addrnd);
+    return rc;
+}
+
+# Exact FIPS 205 Algorithm 20: slh_verify_internal(msg, mlen, sig17088, pk32) -> 1 valid, 0 invalid
+fn slh_dsa_128f_verify_internal(msg: int, mlen: int, sig17088: int, pk32: int) -> int {
+    let kctx = valloc(1024);
+    let tmp = valloc(640);
+    let adrs = valloc(32);
+    let hmsg_in = valloc(48 + mlen);
+    let digest = valloc(34);
+    let node16 = valloc(16);
+    keccak_ctx_init(kctx);
+
+    let pk_seed = pk32;
+    let pk_root = pk32 + 16;
+
+    pqc_memcpy(hmsg_in, 0, sig17088, 0, 16);
+    pqc_memcpy(hmsg_in, 16, pk_seed, 0, 16);
+    pqc_memcpy(hmsg_in, 32, pk_root, 0, 16);
+    pqc_memcpy(hmsg_in, 48, msg, 0, mlen);
+    keccak_sponge_ctx(kctx, hmsg_in, 48 + mlen, 136, 31, digest, 34);
+
+    let mask63 = pqc_u64(2147483647, 4294967295);
+    let idx_tree = pqc_rd64_be(digest, 25) & mask63;
+    let idx_leaf = mem_get8(digest, 33) & 7;
+
+    _slh_adrs_init(adrs, 0, idx_tree, 3, idx_leaf);
+    _slh_fors_pkFromSig(kctx, tmp, sig17088 + 16, digest, pk_seed, adrs, node16);
+
+    let j = 0;
+    while (j < 22) {
+        _slh_adrs_init(adrs, j, idx_tree, 0, 0);
+        _slh_xmss_pkFromSig(kctx, tmp, idx_leaf, sig17088 + 3712 + j * 608, node16, pk_seed, adrs, node16);
+        idx_leaf = idx_tree & 7;
+        idx_tree = idx_tree >>> 3;
+        j = j + 1;
+    }
+
+    let ok = ct_mem_eq(node16, pk_root, 16);
+    vfree(kctx); vfree(tmp); vfree(adrs); vfree(hmsg_in); vfree(digest); vfree(node16);
+    return ok;
+}
+
+# Exact FIPS 205 Algorithm 24 Pure Mode Verify (ctx=""): M' = 0x00 || 0x00 || M (OpenSSL 3.5.5 interoperable!)
+fn slh_dsa_128f_verify(msg: int, mlen: int, sig17088: int, pk32: int) -> int {
+    let mprime = valloc(mlen + 2);
+    mem_set8(mprime, 0, 0);
+    mem_set8(mprime, 1, 0);
+    pqc_memcpy(mprime, 2, msg, 0, mlen);
+    let ok = slh_dsa_128f_verify_internal(mprime, mlen + 2, sig17088, pk32);
+    vfree(mprime);
+    return ok;
+}

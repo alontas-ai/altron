@@ -1,0 +1,34 @@
+import "mod_alpha.altr" as alpha;
+import "mod_beta.altr" as beta;
+
+namespace math {
+  namespace geo {
+    const TAG = 77;
+    fn sq(r: f64) -> f64 { return r * r; }
+    fn area(r: f64) -> f64 { return 3.141592653 * sq(r); }
+  }
+  fn triple(x) { return x * 3; }
+}
+
+use math::triple;
+use math::geo::area as circle_area;
+use math::geo::TAG;
+
+fn main() {
+  let a = alpha::compute(5);
+  let b = beta::compute(5);
+  let va: alpha::Vec = alloc(16);
+  va.x = 11; va.y = 22;
+  let vb: beta::Vec = alloc(16);
+  vb.x = 33; vb.y = 44;
+  let t = triple(7);
+  let ar = circle_area(2.0);
+  print_str("ALPHA="); print_int(a);
+  print_str("BETA="); print_int(b);
+  print_str("VA_X="); print_int(va.x);
+  print_str("VB_X="); print_int(vb.x);
+  print_str("TRIPLE="); print_int(t);
+  print_str("TAG="); print_int(TAG);
+  print_str("AREA="); print_f64(ar); print_str("\n");
+  return 0;
+}

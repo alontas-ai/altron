@@ -1,0 +1,31 @@
+# ALTRON-LANG v36.0 Standard Library — Concurrency, Mutex & Channel Dispatcher (std_async.altr)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Built on ALTRON v36 hardware spin-mutex (mutex_new/lock/unlock) & bounded ring-buffer channels (chan_new/send/recv).
+
+fn async_queue_new(capacity: int) -> int {
+    return chan_new(capacity);
+}
+
+fn async_push_locked(mx: int, ch: int, job_id: int) -> int {
+    mutex_lock(mx);
+    let ok = chan_send(ch, job_id);
+    mutex_unlock(mx);
+    return ok;
+}
+
+fn async_pop_locked(mx: int, ch: int) -> int {
+    mutex_lock(mx);
+    let val = chan_recv(ch);
+    mutex_unlock(mx);
+    return val;
+}
+
+fn async_drain_sum(mx: int, ch: int) -> int {
+    let total = 0;
+    while (1) {
+        let v = async_pop_locked(mx, ch);
+        if (v < 0) { break; }
+        total += v;
+    }
+    return total;
+}

@@ -1,0 +1,55 @@
+# ==============================================================================
+# ALTRON v14.0 Module 67: Small-Function Inlining Cost & Eligibility Optimizer
+# Fix #5: Eliminates CALL/RET + register save overhead on hot small helpers
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# Returns 1 if function is eligible for zero-overhead inlining:
+# stmt_count <= max_stmts, is_recursive == 0, has_ffi == 0
+fn inl_is_eligible(stmt_count: int, is_recursive: int, has_ffi: int, max_stmts: int) -> int {
+    if (is_recursive != 0 || has_ffi != 0) { return 0; }
+    if (stmt_count <= 0 || stmt_count > max_stmts) { return 0; }
+    return 1;
+}
+
+# Estimates CPU cycle savings from inlining a hot helper called `call_count` times
+# Each non-inlined CALL + prologue/epilogue + RET costs ~14 cycles on x86-64
+fn inl_estimate_cycles_saved(call_count: int, stmt_count: int) -> int {
+    if (call_count <= 0) { return 0; }
+    let per_call = 14 - (stmt_count / 4);
+    if (per_call < 6) { per_call = 6; }
+    return call_count * per_call;
+}
+
+# Scans an ALTRON source buffer and counts small inlineable helper functions (<= max_lines)
+fn inl_scan_source_candidates(src_ptr, nbytes: int, max_lines: int) -> int {
+    let found = 0;
+    let i = 0;
+    while (i + 3 < nbytes) {
+        let is_fn = 0;
+        if ((mem_get8(src_ptr, i) & 255) == 102 && (mem_get8(src_ptr, i + 1) & 255) == 110 && (mem_get8(src_ptr, i + 2) & 255) == 32) {
+            if (i == 0 || (mem_get8(src_ptr, i - 1) & 255) == 10) { is_fn = 1; }
+        }
+        if (is_fn == 1) {
+            # Count lines until closing '}' at column 0
+            let lines = 0;
+            let j = i;
+            while (j < nbytes) {
+                if ((mem_get8(src_ptr, j) & 255) == 10) {
+                    lines = lines + 1;
+                    if (j + 1 < nbytes && (mem_get8(src_ptr, j + 1) & 255) == 125) {
+                        break;
+                    }
+                }
+                j = j + 1;
+            }
+            if (lines > 0 && lines <= max_lines) {
+                found = found + 1;
+            }
+            i = j + 1;
+        } else {
+            i = i + 1;
+        }
+    }
+    return found;
+}

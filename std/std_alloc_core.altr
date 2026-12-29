@@ -1,0 +1,125 @@
+# ==============================================================================
+# ALTRON v17.0 Module 74: Dynamic Free-List Slab Allocator + VirtualFree Core
+# Pillar 1: Real mm_alloc / mm_free / mm_realloc (with coalescing & 0-leak reuse)
+#           + direct Win32 valloc(sz) / vfree(ptr) via VirtualAlloc/VirtualFree
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# Heap Header Layout (per block, 16 bytes = 2 qwords):
+#   qword 0: payload_bytes (8-byte aligned)
+#   qword 1: flags (0 = allocated, 1 = free, 2 = end sentinel)
+
+fn valloc(sz: int) -> int {
+    let hk = ffi_load("kernel32.dll");
+    if (hk != 0) {
+        let fva = ffi_sym(hk, "VirtualAlloc");
+        if (fva != 0) {
+            let p = ffi_call4(fva, 0, sz, 12288, 4);
+            if (p != 0) { return p; }
+        }
+    }
+    return alloc(sz);
+}
+
+fn vfree(p: int) -> int {
+    if (p == 0) { return 0; }
+    let hk = ffi_load("kernel32.dll");
+    if (hk != 0) {
+        let fvf = ffi_sym(hk, "VirtualFree");
+        if (fvf != 0) {
+            return ffi_call3(fvf, p, 0, 32768);
+        }
+    }
+    return 1;
+}
+
+# Allocator Control Block (5 qwords = 40 bytes):
+#   [0]=base_ptr, [1]=cap_bytes, [2]=live_bytes, [3]=alloc_count, [4]=reuse_count
+fn mm_create(cap_bytes: int) -> int {
+    let ctrl = alloc(48);
+    let aligned_cap = ((cap_bytes + 15) / 16) * 16;
+    if (aligned_cap < 256) { aligned_cap = 256; }
+    let base = valloc(aligned_cap + 32);
+    mem_set64(ctrl, 0, base);
+    mem_set64(ctrl, 1, aligned_cap);
+    mem_set64(ctrl, 2, 0);
+    mem_set64(ctrl, 3, 0);
+    mem_set64(ctrl, 4, 0);
+    # Initial single free block covering entire arena + end sentinel
+    mem_set64(base, 0, aligned_cap - 16);
+    mem_set64(base, 1, 1);
+    let end_hdr = base + aligned_cap;
+    mem_set64(end_hdr, 0, 0);
+    mem_set64(end_hdr, 1, 2);
+    return ctrl;
+}
+
+fn mm_alloc(ctrl: int, req_bytes: int) -> int {
+    let base = mem_get64(ctrl, 0);
+    let sz = ((req_bytes + 7) / 8) * 8;
+    if (sz < 8) { sz = 8; }
+    let cur = base;
+    let guard = 0;
+    while (guard < 4096) {
+        guard += 1;
+        let bsz = mem_get64(cur, 0);
+        let bfl = mem_get64(cur, 1);
+        if (bfl == 2) { return 0; }
+        if (bfl == 1 && bsz >= sz) {
+            let rem = bsz - sz;
+            if (rem >= 32) {
+                mem_set64(cur, 0, sz);
+                let nxt = cur + 16 + sz;
+                mem_set64(nxt, 0, rem - 16);
+                mem_set64(nxt, 1, 1);
+            } else {
+                sz = bsz;
+            }
+            mem_set64(cur, 1, 0);
+            mem_set64(ctrl, 2, mem_get64(ctrl, 2) + sz);
+            let ac = mem_get64(ctrl, 3);
+            mem_set64(ctrl, 3, ac + 1);
+            if (ac > 0 && rem < 32) {
+                mem_set64(ctrl, 4, mem_get64(ctrl, 4) + 1);
+            }
+            return cur + 16;
+        }
+        cur = cur + 16 + bsz;
+    }
+    return 0;
+}
+
+fn mm_free(ctrl: int, p: int) -> int {
+    if (p == 0) { return 0; }
+    let hdr = p - 16;
+    let bsz = mem_get64(hdr, 0);
+    let bfl = mem_get64(hdr, 1);
+    if (bfl != 0) { return 0; }
+    mem_set64(hdr, 1, 1);
+    mem_set64(ctrl, 2, mem_get64(ctrl, 2) - bsz);
+    # Forward coalesce with next free block if adjacent
+    let nxt = hdr + 16 + bsz;
+    if (mem_get64(nxt, 1) == 1) {
+        let nsz = mem_get64(nxt, 0);
+        mem_set64(hdr, 0, bsz + 16 + nsz);
+    }
+    return 1;
+}
+
+fn mm_realloc(ctrl: int, p: int, new_bytes: int) -> int {
+    if (p == 0) { return mm_alloc(ctrl, new_bytes); }
+    let hdr = p - 16;
+    let old_sz = mem_get64(hdr, 0);
+    if (old_sz >= new_bytes) { return p; }
+    let np = mm_alloc(ctrl, new_bytes);
+    if (np == 0) { return 0; }
+    for (let i = 0; i < old_sz; i += 1) {
+        mem_set8(np, i, mem_get8(p, i) & 255);
+    }
+    mm_free(ctrl, p);
+    return np;
+}
+
+fn mm_live_bytes(ctrl: int) -> int { return mem_get64(ctrl, 2); }
+fn mm_alloc_count(ctrl: int) -> int { return mem_get64(ctrl, 3); }
+fn mm_reuse_count(ctrl: int) -> int { return mem_get64(ctrl, 4); }

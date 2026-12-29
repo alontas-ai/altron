@@ -1,0 +1,53 @@
+# ==============================================================================
+# ALTRON v15.1 Module 62: Native Win32 Live Screen Overlay HUD (0% Electron)
+# Draws non-blocking target highlight boxes directly on live Windows 11 desktop
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# Probes user32.dll + gdi32.dll live screen overlay drawing surface
+fn wovl_probe_overlay_api() -> int {
+    let hu = ffi_load("user32.dll");
+    let hg = ffi_load("gdi32.dll");
+    if (hu == 0 || hg == 0) { return 0; }
+    let f_gdc = ffi_sym(hu, "GetDC");
+    let f_rdc = ffi_sym(hu, "ReleaseDC");
+    let f_pen = ffi_sym(hg, "CreatePen");
+    let f_rec = ffi_sym(hg, "Rectangle");
+    if (f_gdc != 0 && f_rdc != 0 && f_pen != 0 && f_rec != 0) { return 1; }
+    return 0;
+}
+
+# Clamps overlay highlight box inside screen bounds (e.g., 1920x1080 on ASUS TUF A15)
+fn wovl_clamp_box(x: int, y: int, bw: int, bh: int, scr_w: int, scr_h: int) -> int {
+    if (x < 0 || y < 0 || bw <= 0 || bh <= 0) { return 0; }
+    if (x + bw > scr_w || y + bh > scr_h) { return 0; }
+    return 1;
+}
+
+# Draws a live cyan target frame on Windows 11 desktop DC (safe 0 fallback in headless sandbox)
+fn wovl_draw_live_target_box(x: int, y: int, bw: int, bh: int) -> int {
+    let hu = ffi_load("user32.dll");
+    let hg = ffi_load("gdi32.dll");
+    if (hu == 0 || hg == 0) { return 0; }
+    let f_gdc = ffi_sym(hu, "GetDC");
+    let f_rdc = ffi_sym(hu, "ReleaseDC");
+    let f_pen = ffi_sym(hg, "CreatePen");
+    let f_sel = ffi_sym(hg, "SelectObject");
+    let f_stk = ffi_sym(hg, "GetStockObject");
+    let f_rec = ffi_sym(hg, "Rectangle");
+    let f_del = ffi_sym(hg, "DeleteObject");
+    if (f_gdc == 0 || f_rec == 0) { return 0; }
+    let hdc = ffi_call1(f_gdc, 0);
+    if (hdc == 0) { return 0; }
+    # Cyan RGB(0, 255, 255) = 0x00FFFF00 = 16776960; NULL_BRUSH = 5
+    let pen = ffi_call3(f_pen, 0, 3, 16776960);
+    let nbr = ffi_call1(f_stk, 5);
+    let old_p = ffi_call2(f_sel, hdc, pen);
+    let old_b = ffi_call2(f_sel, hdc, nbr);
+    ffi_call5(f_rec, hdc, x, y, x + bw, y + bh);
+    ffi_call2(f_sel, hdc, old_p);
+    ffi_call2(f_sel, hdc, old_b);
+    ffi_call1(f_del, pen);
+    ffi_call2(f_rdc, 0, hdc);
+    return 1;
+}

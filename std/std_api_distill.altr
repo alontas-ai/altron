@@ -1,0 +1,172 @@
+# ==============================================================================
+# ALTRON v14.3 Module 53: Pure-ALTRON WinHTTP HTTPS API Distillation Client
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# 0% Python / 0% C++ / 0% OpenSSL / 0% msvcrt — Native Windows winhttp.dll TLS
+# ==============================================================================
+
+import "std_heap.altr";
+
+fn api_to_utf16(src, slen: int, dst) -> int {
+    for (let i = 0; i < slen; i += 1) {
+        let c = mem_get8(src, i) & 255;
+        mem_set8(dst, i * 2 + 0, c);
+        mem_set8(dst, i * 2 + 1, 0);
+    }
+    mem_set8(dst, slen * 2 + 0, 0);
+    mem_set8(dst, slen * 2 + 1, 0);
+    return slen;
+}
+
+# Native Windows HTTPS POST via winhttp.dll (port 443, WINHTTP_FLAG_SECURE)
+# Returns bytes read into resp_buf (or 0 if offline / non-Windows / error)
+fn api_https_post(os_heap, host, hlen: int, path, plen: int, hdrs, hdr_len: int, body, blen: int, resp_buf, resp_cap: int) -> int {
+    let h_wh = ffi_load("winhttp.dll");
+    if (h_wh == 0) { return 0; }
+    let fn_open  = ffi_sym(h_wh, "WinHttpOpen");
+    let fn_conn  = ffi_sym(h_wh, "WinHttpConnect");
+    let fn_req   = ffi_sym(h_wh, "WinHttpOpenRequest");
+    let fn_hdr   = ffi_sym(h_wh, "WinHttpAddRequestHeaders");
+    let fn_send  = ffi_sym(h_wh, "WinHttpSendRequest");
+    let fn_recv  = ffi_sym(h_wh, "WinHttpReceiveResponse");
+    let fn_read  = ffi_sym(h_wh, "WinHttpReadData");
+    let fn_close = ffi_sym(h_wh, "WinHttpCloseHandle");
+    if (fn_open == 0 || fn_conn == 0 || fn_req == 0 || fn_send == 0 || fn_read == 0) { return 0; }
+
+    let w_ua   = heap_alloc(os_heap, 128);
+    let w_host = heap_alloc(os_heap, 512);
+    let w_verb = heap_alloc(os_heap, 32);
+    let w_path = heap_alloc(os_heap, 512);
+    let w_hdrs = heap_alloc(os_heap, 2048);
+    let args   = heap_alloc(os_heap, 128);
+    let rd_box = heap_alloc(os_heap, 16);
+
+    api_to_utf16("AlontasAI/2.2", 13, w_ua);
+    api_to_utf16(host, hlen, w_host);
+    api_to_utf16("POST", 4, w_verb);
+    api_to_utf16(path, plen, w_path);
+    api_to_utf16(hdrs, hdr_len, w_hdrs);
+
+    # WinHttpOpen(ua, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY=0, 0, 0, 0)
+    let h_sess = ffi_call5(fn_open, w_ua, 0, 0, 0, 0);
+    if (h_sess == 0) { return 0; }
+
+    # WinHttpConnect(h_sess, w_host, 443, 0)
+    let h_conn = ffi_call4(fn_conn, h_sess, w_host, 443, 0);
+    if (h_conn == 0) { ffi_call1(fn_close, h_sess); return 0; }
+
+    # WinHttpOpenRequest(h_conn, L"POST", w_path, 0, 0, 0, WINHTTP_FLAG_SECURE=0x00800000=8388608)
+    for (let z = 0; z < 11; z += 1) { mem_set64(args, z, 0); }
+    mem_set64(args, 0, h_conn);
+    mem_set64(args, 1, w_verb);
+    mem_set64(args, 2, w_path);
+    mem_set64(args, 6, 8388608);
+    let h_req = ffi_call11_arr(fn_req, args);
+    if (h_req == 0) {
+        ffi_call1(fn_close, h_conn);
+        ffi_call1(fn_close, h_sess);
+        return 0;
+    }
+
+    # WinHttpAddRequestHeaders(h_req, w_hdrs, -1, WINHTTP_ADDREQ_FLAG_ADD=0x20000000=536870912)
+    if (fn_hdr != 0) {
+        ffi_call4(fn_hdr, h_req, w_hdrs, 0 - 1, 536870912);
+    }
+
+    # WinHttpSendRequest(h_req, 0, 0, body, blen, blen, 0)
+    for (let z = 0; z < 11; z += 1) { mem_set64(args, z, 0); }
+    mem_set64(args, 0, h_req);
+    mem_set64(args, 3, body);
+    mem_set64(args, 4, blen);
+    mem_set64(args, 5, blen);
+    let ok_send = ffi_call11_arr(fn_send, args);
+    if (ok_send == 0) {
+        ffi_call1(fn_close, h_req);
+        ffi_call1(fn_close, h_conn);
+        ffi_call1(fn_close, h_sess);
+        return 0;
+    }
+
+    let ok_recv = ffi_call2(fn_recv, h_req, 0);
+    if (ok_recv == 0) {
+        ffi_call1(fn_close, h_req);
+        ffi_call1(fn_close, h_conn);
+        ffi_call1(fn_close, h_sess);
+        return 0;
+    }
+
+    let total = 0;
+    while (total + 1024 < resp_cap) {
+        mem_set64(rd_box, 0, 0);
+        let ok_r = ffi_call4(fn_read, h_req, resp_buf + total, 1024, rd_box);
+        let got = mem_get64(rd_box, 0) & 4294967295;
+        if (ok_r == 0 || got == 0) { break; }
+        total = total + got;
+    }
+    mem_set8(resp_buf, total, 0);
+
+    ffi_call1(fn_close, h_req);
+    ffi_call1(fn_close, h_conn);
+    ffi_call1(fn_close, h_sess);
+    return total;
+}
+
+# Anti-Collapse Sanitizer: extracts ONLY clean "CLASS_ID|phrase" lines from raw API JSON/text
+# Handles both real newlines and JSON escaped "\n" sequences!
+# Writes verified lines to out_buf, stores byte length in out_len_box[0], returns sample count.
+fn api_extract_verified_samples(raw, rlen: int, out_buf, out_cap: int, out_len_box) -> int {
+    let i = 0;
+    let o = 0;
+    let count = 0;
+    while (i + 6 < rlen && o + 128 < out_cap) {
+        let c0 = mem_get8(raw, i) & 255;
+        let c1 = mem_get8(raw, i + 1) & 255;
+        # Check for valid digit '0'..'7' followed by '|' (124)
+        # Ensure previous char is start/newline/quote/space/'n' (after \n)
+        let prev_ok = 0;
+        if (i == 0) { prev_ok = 1; }
+        else {
+            let p = mem_get8(raw, i - 1) & 255;
+            if (p == 10 || p == 13 || p == 34 || p == 32 || p == 110) { prev_ok = 1; }
+        }
+        if (prev_ok == 1 && c0 >= 48 && c0 <= 55 && c1 == 124) {
+            let j = i + 2;
+            let plen = 0;
+            let valid = 1;
+            while (j < rlen && plen < 88) {
+                let ch = mem_get8(raw, j) & 255;
+                # Stop at newline, CR, quote, or backslash (\n)
+                if (ch == 10 || ch == 13 || ch == 34 || ch == 92) { break; }
+                # Only accept clean printable ASCII letters/digits/space
+                let ok_ch = 0;
+                if (ch >= 65 && ch <= 90)  { ok_ch = 1; }
+                if (ch >= 97 && ch <= 122) { ok_ch = 1; }
+                if (ch >= 48 && ch <= 57)  { ok_ch = 1; }
+                if (ch == 32) { ok_ch = 1; }
+                if (ok_ch == 0) { valid = 0; break; }
+                plen = plen + 1;
+                j = j + 1;
+            }
+            if (valid == 1 && plen >= 6 && plen <= 80) {
+                mem_set8(out_buf, o, c0); o = o + 1;
+                mem_set8(out_buf, o, 124); o = o + 1;
+                mem_copy(out_buf + o, raw + i + 2, plen);
+                o = o + plen;
+                mem_set8(out_buf, o, 10); o = o + 1;
+                count = count + 1;
+                i = j;
+                continue;
+            }
+        }
+        i = i + 1;
+    }
+    mem_set8(out_buf, o, 0);
+    mem_set64(out_len_box, 0, o);
+    return count;
+}
+
+fn api_sleep_ms(ms: int) {
+    let k32 = ffi_load("kernel32.dll");
+    if (k32 == 0) { return; }
+    let fn_sl = ffi_sym(k32, "Sleep");
+    if (fn_sl != 0) { ffi_call1(fn_sl, ms); }
+}

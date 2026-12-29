@@ -1,0 +1,234 @@
+# ALTRON-LANG Module 92: std_mem_v26.altr
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Pure-ALTRON Coalescing Free-List Heap Allocator, Scoped Arena, Dynamic Vec & HashMap (0% libc)
+
+# Heap control block stored at arr_get(900..903):
+# 900 = base_ptr, 901 = total_cap, 902 = live_bytes, 903 = live_blocks
+
+fn heap_init(base, cap) {
+    let aligned_cap = (cap / 8) * 8;
+    arr_set(900, base);
+    arr_set(901, aligned_cap);
+    arr_set(902, 0);
+    arr_set(903, 0);
+    # Single initial free block covering entire heap
+    mem_set64(base, 0, aligned_cap - 16);
+    mem_set64(base, 1, 0);
+    return 0;
+}
+
+fn heap_alloc(sz) {
+    if (sz <= 0) { return 0; }
+    let need = ((sz + 7) / 8) * 8;
+    let base = arr_get(900);
+    let cap = arr_get(901);
+    let end_p = base + cap;
+    let cur = base;
+    while (cur + 16 <= end_p) {
+        let bsz = mem_get64(cur, 0);
+        let used = mem_get64(cur, 1);
+        if (used == 0 && bsz >= need) {
+            if (bsz >= need + 24) {
+                let nxt = cur + 16 + need;
+                mem_set64(nxt, 0, bsz - need - 16);
+                mem_set64(nxt, 1, 0);
+                mem_set64(cur, 0, need);
+            } else {
+                need = bsz;
+            }
+            mem_set64(cur, 1, 1);
+            arr_set(902, arr_get(902) + need);
+            arr_set(903, arr_get(903) + 1);
+            return cur + 16;
+        }
+        cur = cur + 16 + bsz;
+    }
+    return 0;
+}
+
+fn heap_coalesce() {
+    let base = arr_get(900);
+    let end_p = base + arr_get(901);
+    let cur = base;
+    while (cur + 16 <= end_p) {
+        let bsz = mem_get64(cur, 0);
+        let used = mem_get64(cur, 1);
+        let nxt = cur + 16 + bsz;
+        if (used == 0 && nxt + 16 <= end_p && mem_get64(nxt, 1) == 0) {
+            let nsz = mem_get64(nxt, 0);
+            mem_set64(cur, 0, bsz + 16 + nsz);
+        } else {
+            cur = nxt;
+        }
+    }
+    return 0;
+}
+
+fn heap_free(ptr) {
+    if (ptr == 0) { return 0; }
+    let hdr = ptr - 16;
+    if (mem_get64(hdr, 1) == 1) {
+        let bsz = mem_get64(hdr, 0);
+        mem_set64(hdr, 1, 0);
+        arr_set(902, arr_get(902) - bsz);
+        arr_set(903, arr_get(903) - 1);
+        heap_coalesce();
+    }
+    return 0;
+}
+
+fn heap_realloc(ptr, new_sz) {
+    if (ptr == 0) { return heap_alloc(new_sz); }
+    let hdr = ptr - 16;
+    let old_sz = mem_get64(hdr, 0);
+    if (old_sz >= new_sz) { return ptr; }
+    let nptr = heap_alloc(new_sz);
+    if (nptr == 0) { return 0; }
+    for (let k = 0; k < old_sz; k += 1) {
+        mem_set8(nptr, k, mem_get8(ptr, k));
+    }
+    heap_free(ptr);
+    return nptr;
+}
+
+fn heap_live_bytes() { return arr_get(902); }
+fn heap_live_blocks() { return arr_get(903); }
+
+fn heap_free_blocks() {
+    let base = arr_get(900);
+    let end_p = base + arr_get(901);
+    let cur = base;
+    let cnt = 0;
+    while (cur + 16 <= end_p) {
+        let bsz = mem_get64(cur, 0);
+        if (mem_get64(cur, 1) == 0) { cnt += 1; }
+        cur = cur + 16 + bsz;
+    }
+    return cnt;
+}
+
+# Scoped Arena (descriptor: 24 bytes = [base, cap, used])
+fn arena_init(desc, base, cap) {
+    mem_set64(desc, 0, base);
+    mem_set64(desc, 1, cap);
+    mem_set64(desc, 2, 0);
+    return 0;
+}
+fn arena_mark(desc) { return mem_get64(desc, 2); }
+fn arena_used(desc) { return mem_get64(desc, 2); }
+fn arena_reset(desc, mark) { mem_set64(desc, 2, mark); return 0; }
+fn arena_alloc(desc, sz) {
+    let need = ((sz + 7) / 8) * 8;
+    let used = mem_get64(desc, 2);
+    let cap = mem_get64(desc, 1);
+    if (used + need > cap) { return 0; }
+    let ptr = mem_get64(desc, 0) + used;
+    mem_set64(desc, 2, used + need);
+    return ptr;
+}
+
+# Dynamic Vec (24-byte header: [data_ptr, len, cap])
+fn vec_new(init_cap) {
+    let c = init_cap;
+    if (c < 4) { c = 4; }
+    let v = heap_alloc(24);
+    let d = heap_alloc(c * 8);
+    mem_set64(v, 0, d);
+    mem_set64(v, 1, 0);
+    mem_set64(v, 2, c);
+    return v;
+}
+fn vec_len(v) { return mem_get64(v, 1); }
+fn vec_get(v, idx) {
+    let d = mem_get64(v, 0);
+    return mem_get64(d, idx);
+}
+fn vec_set(v, idx, val) {
+    let d = mem_get64(v, 0);
+    mem_set64(d, idx, val);
+    return 0;
+}
+fn vec_push(v, val) {
+    let ln = mem_get64(v, 1);
+    let cp = mem_get64(v, 2);
+    let d = mem_get64(v, 0);
+    if (ln >= cp) {
+        let ncp = cp * 2;
+        d = heap_realloc(d, ncp * 8);
+        mem_set64(v, 0, d);
+        mem_set64(v, 2, ncp);
+    }
+    mem_set64(d, ln, val);
+    mem_set64(v, 1, ln + 1);
+    return ln + 1;
+}
+fn vec_free(v) {
+    heap_free(mem_get64(v, 0));
+    heap_free(v);
+    return 0;
+}
+
+# Open-Addressing HashMap (32-byte header: [keys_ptr, vals_ptr, states_ptr, cap, len])
+fn map_new(cap) {
+    let m = heap_alloc(40);
+    let ks = heap_alloc(cap * 8);
+    let vs = heap_alloc(cap * 8);
+    let st = heap_alloc(cap * 8);
+    for (let i = 0; i < cap; i += 1) { mem_set64(st, i, 0); }
+    mem_set64(m, 0, ks);
+    mem_set64(m, 1, vs);
+    mem_set64(m, 2, st);
+    mem_set64(m, 3, cap);
+    mem_set64(m, 4, 0);
+    return m;
+}
+fn map_hash(k, cap) {
+    let h = (k * 2654435761) ^ (k >>> 16);
+    if (h < 0) { h = 0 - h; }
+    return h % cap;
+}
+fn map_put(m, k, v) {
+    let ks = mem_get64(m, 0);
+    let vs = mem_get64(m, 1);
+    let st = mem_get64(m, 2);
+    let cap = mem_get64(m, 3);
+    let idx = map_hash(k, cap);
+    for (let p = 0; p < cap; p += 1) {
+        let slot = (idx + p) % cap;
+        let s = mem_get64(st, slot);
+        if (s == 0) {
+            mem_set64(st, slot, 1);
+            mem_set64(ks, slot, k);
+            mem_set64(vs, slot, v);
+            mem_set64(m, 4, mem_get64(m, 4) + 1);
+            return 1;
+        }
+        if (s == 1 && mem_get64(ks, slot) == k) {
+            mem_set64(vs, slot, v);
+            return 0;
+        }
+    }
+    return 0 - 1;
+}
+fn map_get(m, k) {
+    let ks = mem_get64(m, 0);
+    let vs = mem_get64(m, 1);
+    let st = mem_get64(m, 2);
+    let cap = mem_get64(m, 3);
+    let idx = map_hash(k, cap);
+    for (let p = 0; p < cap; p += 1) {
+        let slot = (idx + p) % cap;
+        let s = mem_get64(st, slot);
+        if (s == 0) { return 0; }
+        if (s == 1 && mem_get64(ks, slot) == k) { return mem_get64(vs, slot); }
+    }
+    return 0;
+}
+fn map_len(m) { return mem_get64(m, 4); }
+fn map_free(m) {
+    heap_free(mem_get64(m, 0));
+    heap_free(mem_get64(m, 1));
+    heap_free(mem_get64(m, 2));
+    heap_free(m);
+    return 0;
+}

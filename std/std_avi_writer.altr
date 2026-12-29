@@ -1,0 +1,148 @@
+# ==============================================================================
+# ALTRON v14.0 Module 45: Pure-ALTRON RIFF/AVI Uncompressed 24-bit Video Generator
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# 0% FFmpeg / 0% Python / 0% C++ — Generates playable Windows .avi videos directly
+# ==============================================================================
+
+import "std_heap.altr";
+import "std_img_bmp.altr";
+import "std_audio_wav.altr";
+
+fn _avi_u16(buf, off: int, v: int) {
+    mem_set8(buf, off + 0, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+}
+
+fn _avi_u32(buf, off: int, v: int) {
+    mem_set8(buf, off + 0, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+    mem_set8(buf, off + 2, (v >> 16) & 255);
+    mem_set8(buf, off + 3, (v >> 24) & 255);
+}
+
+fn _avi_4cc(buf, off: int, a: int, b: int, c: int, d: int) {
+    mem_set8(buf, off + 0, a);
+    mem_set8(buf, off + 1, b);
+    mem_set8(buf, off + 2, c);
+    mem_set8(buf, off + 3, d);
+}
+
+# Build a complete 24-bit BGR RIFF/AVI video in OS heap memory & write to disk
+# Returns total file size in bytes
+fn avi_generate_demo(os_heap, w: int, h: int, fps: int, n_frames: int, path) -> int {
+    let stride = ((w * 3 + 3) / 4) * 4;
+    let frame_sz = stride * h;
+    let movi_data_sz = n_frames * (8 + frame_sz);
+    let idx1_sz = n_frames * 16;
+    # Fixed header size = 224 bytes up to movi frames
+    let hdr_sz = 224;
+    let total_sz = hdr_sz + movi_data_sz + 8 + idx1_sz;
+    let buf = heap_alloc(os_heap, total_sz);
+    if (buf == 0) { return 0; }
+    for (let z = 0; z < hdr_sz; z += 1) { mem_set8(buf, z, 0); }
+
+    # 0..11: RIFF <size> AVI 
+    _avi_4cc(buf, 0, 82, 73, 70, 70);            # RIFF
+    _avi_u32(buf, 4, total_sz - 8);
+    _avi_4cc(buf, 8, 65, 86, 73, 32);            # AVI 
+
+    # 12..23: LIST <192> hdrl
+    _avi_4cc(buf, 12, 76, 73, 83, 84);           # LIST
+    _avi_u32(buf, 16, 192);
+    _avi_4cc(buf, 20, 104, 100, 114, 108);       # hdrl
+
+    # 24..87: avih (56 bytes payload -> total 64 bytes)
+    _avi_4cc(buf, 24, 97, 118, 105, 104);        # avih
+    _avi_u32(buf, 28, 56);
+    _avi_u32(buf, 32, 1000000 / fps);            # dwMicroSecPerFrame
+    _avi_u32(buf, 36, frame_sz * fps);           # dwMaxBytesPerSec
+    _avi_u32(buf, 44, 16);                       # dwFlags = AVIF_HASINDEX (0x10)
+    _avi_u32(buf, 48, n_frames);                 # dwTotalFrames
+    _avi_u32(buf, 56, 1);                        # dwStreams
+    _avi_u32(buf, 60, frame_sz);                 # dwSuggestedBufferSize
+    _avi_u32(buf, 64, w);                        # dwWidth
+    _avi_u32(buf, 68, h);                        # dwHeight
+
+    # 88..99: LIST <116> strl
+    _avi_4cc(buf, 88, 76, 73, 83, 84);           # LIST
+    _avi_u32(buf, 92, 116);
+    _avi_4cc(buf, 96, 115, 116, 114, 108);       # strl
+
+    # 100..163: strh (56 bytes payload -> total 64 bytes)
+    _avi_4cc(buf, 100, 115, 116, 114, 104);      # strh
+    _avi_u32(buf, 104, 56);
+    _avi_4cc(buf, 108, 118, 105, 100, 115);      # vids
+    _avi_4cc(buf, 112, 68, 73, 66, 32);          # DIB 
+    _avi_u32(buf, 128, 1);                       # dwScale
+    _avi_u32(buf, 132, fps);                     # dwRate
+    _avi_u32(buf, 140, n_frames);                # dwLength
+    _avi_u32(buf, 144, frame_sz);                # dwSuggestedBufferSize
+    _avi_u16(buf, 160, w);                       # rcFrame.right
+    _avi_u16(buf, 162, h);                       # rcFrame.bottom
+
+    # 164..211: strf (40 bytes BITMAPINFOHEADER -> total 48 bytes)
+    _avi_4cc(buf, 164, 115, 116, 114, 102);      # strf
+    _avi_u32(buf, 168, 40);
+    _avi_u32(buf, 172, 40);                      # biSize
+    _avi_u32(buf, 176, w);                       # biWidth
+    _avi_u32(buf, 180, h);                       # biHeight
+    _avi_u16(buf, 184, 1);                       # biPlanes
+    _avi_u16(buf, 186, 24);                      # biBitCount
+    _avi_u32(buf, 192, frame_sz);                # biSizeImage
+
+    # 212..223: LIST <4 + movi_data_sz> movi
+    _avi_4cc(buf, 212, 76, 73, 83, 84);          # LIST
+    _avi_u32(buf, 216, 4 + movi_data_sz);
+    _avi_4cc(buf, 220, 109, 111, 118, 105);      # movi
+
+    # Render N animated frames directly into movi chunk
+    let img = bmp_create(os_heap, w, h);
+    let pix = mem_get64(img, 3);
+    let pos = hdr_sz;
+    for (let f = 0; f < n_frames; f += 1) {
+        # Dark cyber-blue background with animated gradient band
+        for (let y = 0; y < h; y += 1) {
+            let b_bg = 28 + ((y * 70) / h);
+            let g_bg = 14 + (((y + f * 3) & 63) / 2);
+            let r_bg = 10 + ((f * 3) & 31);
+            let row = (h - 1 - y) * stride;
+            for (let x = 0; x < w; x += 1) {
+                let off = row + x * 3;
+                mem_set8(pix, off + 0, b_bg);
+                mem_set8(pix, off + 1, g_bg);
+                mem_set8(pix, off + 2, r_bg);
+            }
+        }
+        # Glowing moving Alontas AI orb
+        let cx = 36 + ((f * (w - 72)) / n_frames);
+        let cy = (h / 2) + ((wav_sin_q15(f * 2048) * 32) / 32768);
+        bmp_draw_circle(img, cx, cy, 22, 0, 210, 255);
+        bmp_draw_circle(img, cx, cy, 12, 220, 255, 255);
+        # Bottom progress bar
+        let bar_w = ((f + 1) * (w - 40)) / n_frames;
+        bmp_fill_rect(img, 20, h - 22, bar_w, 8, 60, 255, 160);
+
+        # Write "00db" chunk header + raw BGR frame
+        _avi_4cc(buf, pos, 48, 48, 100, 98);     # 00db
+        _avi_u32(buf, pos + 4, frame_sz);
+        mem_copy(buf + pos + 8, pix, frame_sz);
+        pos = pos + 8 + frame_sz;
+    }
+
+    # Write idx1 index table so Windows Media Player & VLC can scrub smoothly
+    _avi_4cc(buf, pos, 105, 100, 120, 49);       # idx1
+    _avi_u32(buf, pos + 4, idx1_sz);
+    pos = pos + 8;
+    let rel_off = 4;
+    for (let f = 0; f < n_frames; f += 1) {
+        _avi_4cc(buf, pos + 0, 48, 48, 100, 98); # 00db
+        _avi_u32(buf, pos + 4, 16);              # AVIIF_KEYFRAME
+        _avi_u32(buf, pos + 8, rel_off);
+        _avi_u32(buf, pos + 12, frame_sz);
+        rel_off = rel_off + 8 + frame_sz;
+        pos = pos + 16;
+    }
+
+    file_write(path, buf, total_sz);
+    return total_sz;
+}

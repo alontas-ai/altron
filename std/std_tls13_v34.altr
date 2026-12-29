@@ -1,0 +1,45 @@
+# ALTRON-LANG Module 95: std_tls13_v34.altr
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# RFC 8446 TLS 1.3 Application Data Record Layer (Per-Record Seq-XOR Nonce + ChaCha20-Poly1305 AEAD)
+import "std_chacha20_poly1305.altr";
+
+fn tls13_make_nonce(base_iv, seq, out_nonce) {
+    for (let i = 0; i < 12; i += 1) {
+        mem_set8(out_nonce, i, mem_get8(base_iv, i));
+    }
+    # XOR big-endian 64-bit seq into bytes 4..11 per RFC 8446 Section 5.3
+    for (let j = 0; j < 8; j += 1) {
+        let shift = (7 - j) * 8;
+        let sb = (seq >>> shift) & 255;
+        mem_set8(out_nonce, 4 + j, mem_get8(out_nonce, 4 + j) ^ sb);
+    }
+    return 0;
+}
+
+# Seals plaintext into RFC 8446 TLS 1.3 record: [0x17, 0x03, 0x03, len_hi, len_lo, ciphertext..., 16B tag]
+fn tls13_seal_record(key, base_iv, seq, pt, pt_len, out_rec) {
+    let enc_len = pt_len + 16;
+    mem_set8(out_rec, 0, 23);
+    mem_set8(out_rec, 1, 3);
+    mem_set8(out_rec, 2, 3);
+    mem_set8(out_rec, 3, (enc_len >>> 8) & 255);
+    mem_set8(out_rec, 4, enc_len & 255);
+    let nonce = alloc(16);
+    tls13_make_nonce(base_iv, seq, nonce);
+    aead_chacha20_poly1305_seal(key, nonce, out_rec, 5, pt, pt_len, out_rec + 5, out_rec + 5 + pt_len);
+    secret_wipe(nonce, 16);
+    return 5 + enc_len;
+}
+
+fn tls13_open_record(key, base_iv, seq, rec, rec_len, out_pt) {
+    if (rec_len < 21 || mem_get8(rec, 0) != 23 || mem_get8(rec, 1) != 3 || mem_get8(rec, 2) != 3) {
+        return 0 - 1;
+    }
+    let pt_len = rec_len - 21;
+    let nonce = alloc(16);
+    tls13_make_nonce(base_iv, seq, nonce);
+    let ok = aead_chacha20_poly1305_open(key, nonce, rec, 5, rec + 5, pt_len, rec + 5 + pt_len, out_pt);
+    secret_wipe(nonce, 16);
+    if (ok != 0) { return 0 - 1; }
+    return pt_len;
+}

@@ -1,0 +1,27 @@
+# ALTRON-LANG v33.0 Standard Library — String Formatting & Parsing (std_fmt.altr)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Built on ALTRON v33 native x86-64 string engine (str_trim, str_upper, str_lower, str_to_int, str_starts_with).
+
+import "std_str.altr";
+
+fn fmt_kv(key: str, val: str) -> str {
+    let k = str_trim(key);
+    let v = str_trim(val);
+    return str_concat(str_concat(k, "="), v);
+}
+
+fn fmt_kv_int(key: str, num: int) -> str {
+    return fmt_kv(key, int_to_string(num));
+}
+
+fn fmt_log(level: str, msg: str) -> str {
+    let lvl = str_upper(str_trim(level));
+    let pfx = str_concat(str_concat("[", lvl), "] ");
+    return str_concat(pfx, str_trim(msg));
+}
+
+fn fmt_parse_int_default(s: str, fallback: int) -> int {
+    let t = str_trim(s);
+    if (str_len(t) == 0) { return fallback; }
+    return str_to_int(t);
+}

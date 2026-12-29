@@ -1,0 +1,53 @@
+# ==============================================================================
+# ALTRON v15.0 Module 70: GGUF Q5_K & IQ4_XS 4GB-VRAM Dequantization Engine
+# Tier-2 Upgrade #2: Adds 5-bit Q5_K (176 B/256) & 4-bit IQ4_XS (136 B/256) support
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# Returns GGUF super-block byte size for 256-weight blocks:
+# type 13 = Q5_K (176 B / 256 weights = 5.5 bpw), type 23 = IQ4_XS (136 B / 256 = 4.25 bpw)
+fn gguf_superblock_bytes(qtype: int) -> int {
+    if (qtype == 12) { return 144; }
+    if (qtype == 13) { return 176; }
+    if (qtype == 14) { return 210; }
+    if (qtype == 23) { return 136; }
+    return 0;
+}
+
+# Reconstructs a 5-bit Q5_K signed weight from low 4-bit nibble + high 1-bit mask, scaled by d_q16
+fn q5k_dequant_weight(lo4: int, hi1: int, scale_q16: int, min_q16: int) -> int {
+    let q5 = (lo4 & 15) | ((hi1 & 1) << 4);
+    return (q5 * scale_q16) - min_q16;
+}
+
+# Non-linear 16-entry IQ4_XS k-means quantization lookup table (scaled x100)
+fn iq4xs_lut_val(idx: int) -> int {
+    let k = idx & 15;
+    if (k == 0)  { return -127; }
+    if (k == 1)  { return -104; }
+    if (k == 2)  { return -83; }
+    if (k == 3)  { return -65; }
+    if (k == 4)  { return -49; }
+    if (k == 5)  { return -35; }
+    if (k == 6)  { return -22; }
+    if (k == 7)  { return -10; }
+    if (k == 8)  { return 1; }
+    if (k == 9)  { return 13; }
+    if (k == 10) { return 25; }
+    if (k == 11) { return 38; }
+    if (k == 12) { return 53; }
+    if (k == 13) { return 69; }
+    if (k == 14) { return 89; }
+    return 113;
+}
+
+# Dequantizes a packed 4-bit IQ4_XS byte (2 weights) into out_q16[0..1]
+fn iq4xs_dequant_pair(packed_byte: int, scale_q16: int, out_q16, out_off: int) -> int {
+    let lo = packed_byte & 15;
+    let hi = (packed_byte >> 4) & 15;
+    let v0 = (iq4xs_lut_val(lo) * scale_q16) / 100;
+    let v1 = (iq4xs_lut_val(hi) * scale_q16) / 100;
+    mem_set64(out_q16, out_off + 0, v0);
+    mem_set64(out_q16, out_off + 1, v1);
+    return 2;
+}

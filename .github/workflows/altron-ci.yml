@@ -1,0 +1,40 @@
+name: ALTRON v1.0 Cross-Platform CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  windows-native-ci:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run full ALTRON v1.0 Win64 CI Suite (compiler + f64 + std_math + namespaces + altr_pkg live CreateProcessA)
+        run: python tests/run_ci_tests.py --root .
+      - name: Compile every std module and example + known-answer library tests
+        run: python tests/run_std_tests.py --root .
+      - name: Verify Zero Private Compiler Source Leaks
+        shell: pwsh
+        run: |
+          $leaks = Get-ChildItem -Recurse -Filter "altrc_*.altr"
+          if ($leaks.Count -gt 0) { throw "Private compiler source leak detected!" }
+          Write-Host "IP Audit PASS: 0 leaks"
+
+  linux-audit-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate VS Code Extension JSON & Zero IP Leaks
+        run: |
+          python3 -c '
+          import json, glob
+          for p in ["vscode-altron/package.json", "vscode-altron/language-configuration.json", "vscode-altron/syntaxes/altron.tmLanguage.json", "vscode-altron/snippets/altron.json"]:
+              json.load(open(p))
+          assert len(glob.glob("**/altrc_*.altr", recursive=True)) == 0
+          print("Linux JSON & IP Audit PASS")
+          '

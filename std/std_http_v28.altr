@@ -1,0 +1,12 @@
+# ALTRON-LANG Module 94: std_http_v28.altr
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Zero-Dependency Native HTTP/1.1 Framing & Parser (0% libc)
+
+fn http_is_get(req_buf) {
+    return (mem_get8(req_buf, 0) == 71 && mem_get8(req_buf, 1) == 69 && mem_get8(req_buf, 2) == 84 && mem_get8(req_buf, 3) == 32);
+}
+
+fn http_put_byte(dst, pos, b) {
+    mem_set8(dst, pos, b);
+    return pos + 1;
+}

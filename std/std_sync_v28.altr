@@ -1,0 +1,53 @@
+# ALTRON-LANG Module 93: std_sync_v28.altr
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Hardware Lock-Free SpinLock, Atomic Counter & Bounded Ring-Buffer Channel (0% libc)
+
+fn spin_init(lock_ptr) {
+    atomic_store64(lock_ptr, 0);
+    return 0;
+}
+
+fn spin_lock(lock_ptr) {
+    while (atomic_cas64(lock_ptr, 0, 1) == 0) {
+        cpu_pause();
+    }
+    return 0;
+}
+
+fn spin_unlock(lock_ptr) {
+    atomic_store64(lock_ptr, 0);
+    return 0;
+}
+
+# Bounded Lock-Free SPSC Ring-Buffer Channel (one sender + one receiver;
+# guard it with spin_lock if several threads send or receive)
+# Header (32B): [0]=head, [1]=tail, [2]=cap, [3]=buf_ptr
+fn chan_init(ch, buf, cap) {
+    atomic_store64(ch, 0);
+    atomic_store64(ch + 8, 0);
+    mem_set64(ch, 2, cap);
+    mem_set64(ch, 3, buf);
+    return 0;
+}
+
+fn chan_try_send(ch, val) {
+    let head = atomic_load64(ch);
+    let tail = atomic_load64(ch + 8);
+    let cap = mem_get64(ch, 2);
+    if (tail - head >= cap) { return 0; }
+    let buf = mem_get64(ch, 3);
+    mem_set64(buf, tail % cap, val);
+    atomic_store64(ch + 8, tail + 1);
+    return 1;
+}
+
+fn chan_try_recv(ch, out_ptr) {
+    let head = atomic_load64(ch);
+    let tail = atomic_load64(ch + 8);
+    if (head >= tail) { return 0; }
+    let cap = mem_get64(ch, 2);
+    let buf = mem_get64(ch, 3);
+    mem_set64(out_ptr, 0, mem_get64(buf, head % cap));
+    atomic_store64(ch, head + 1);
+    return 1;
+}

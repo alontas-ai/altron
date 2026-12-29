@@ -1,0 +1,31 @@
+# ==============================================================================
+# ALTRON v14.0 Module 43: Live Windows Speaker Audio Playback (winmm.dll)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# 0% Python / 0% C++ — Direct Windows Multimedia API (PlaySoundA)
+# ==============================================================================
+
+fn audio_play_wav_sync(path) -> int {
+    let h = ffi_load("winmm.dll");
+    if (h == 0) { return 0; }
+    let fn_ps = ffi_sym(h, "PlaySoundA");
+    if (fn_ps == 0) { return 0; }
+    # SND_FILENAME (0x20000) | SND_SYNC (0x0) = 131072
+    return ffi_call3(fn_ps, path, 0, 131072);
+}
+
+fn audio_play_wav_async(path) -> int {
+    let h = ffi_load("winmm.dll");
+    if (h == 0) { return 0; }
+    let fn_ps = ffi_sym(h, "PlaySoundA");
+    if (fn_ps == 0) { return 0; }
+    # SND_FILENAME (0x20000) | SND_ASYNC (0x1) = 131073
+    return ffi_call3(fn_ps, path, 0, 131073);
+}
+
+fn audio_stop() -> int {
+    let h = ffi_load("winmm.dll");
+    if (h == 0) { return 0; }
+    let fn_ps = ffi_sym(h, "PlaySoundA");
+    if (fn_ps == 0) { return 0; }
+    return ffi_call3(fn_ps, 0, 0, 0);
+}

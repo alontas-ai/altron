@@ -1,0 +1,127 @@
+# ALTRON-LANG v10.0 Native Embedded Database: std_db.altr
+# Persistent binary .altrdb key-value store with FNV-1a integrity checksum (0% SQLite)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+
+fn db_hash(k) {
+    let h = 2166136261;
+    let i = 0;
+    while (1) {
+        let c = mem_get8(k, i);
+        if (c == 0) { break; }
+        h = (h ^ c) * 16777619;
+        h = h & 2147483647;
+        i = i + 1;
+    }
+    return h;
+}
+
+fn db_new() {
+    # Layout: [0]=count, [8]=cap(64), [16..8207]=64 slots x 128B (used:8, val:8, key:112)
+    let db = alloc(8208);
+    let i = 0;
+    while (i < 8208) {
+        mem_set8(db, i, 0);
+        i = i + 1;
+    }
+    mem_set64(db, 0, 0);
+    mem_set64(db, 1, 64);
+    return db;
+}
+
+fn db_count(db) {
+    return mem_get64(db, 0);
+}
+
+# Returns 1 on success, 0 if the table is full or the key is longer than 109 bytes
+fn db_put(db, key, val) {
+    if (str_len(key) > 109) { return 0; }
+    let idx = db_hash(key) % 64;
+    let tries = 0;
+    while (tries < 64) {
+        let off = 16 + idx * 128;
+        let qoff = 2 + idx * 16;
+        let used = mem_get64(db, qoff);
+        if (used == 0) {
+            mem_set64(db, qoff, 1);
+            mem_set64(db, qoff + 1, val);
+            let j = 0;
+            while (j < 110) {
+                let c = mem_get8(key, j);
+                mem_set8(db, off + 16 + j, c);
+                if (c == 0) { break; }
+                j = j + 1;
+            }
+            mem_set8(db, off + 16 + 110, 0);
+            mem_set64(db, 0, mem_get64(db, 0) + 1);
+            return 1;
+        }
+        if (str_eq(db + off + 16, key)) {
+            mem_set64(db, qoff + 1, val);
+            return 1;
+        }
+        idx = (idx + 1) % 64;
+        tries = tries + 1;
+    }
+    return 0;
+}
+
+fn db_get(db, key, fallback) {
+    let idx = db_hash(key) % 64;
+    let tries = 0;
+    while (tries < 64) {
+        let off = 16 + idx * 128;
+        let qoff = 2 + idx * 16;
+        let used = mem_get64(db, qoff);
+        if (used == 0) { return fallback; }
+        if (str_eq(db + off + 16, key)) {
+            return mem_get64(db, qoff + 1);
+        }
+        idx = (idx + 1) % 64;
+        tries = tries + 1;
+    }
+    return fallback;
+}
+
+fn db_checksum(buf, nbytes) {
+    let h = 2166136261;
+    let i = 0;
+    while (i < nbytes) {
+        let c = mem_get8(buf, i);
+        h = (h ^ c) * 16777619;
+        h = h & 2147483647;
+        i = i + 1;
+    }
+    return h;
+}
+
+fn db_save(db, path) {
+    let raw = alloc(8224);
+    # Magic "ALTRDB10"
+    mem_set8(raw, 0, 65); mem_set8(raw, 1, 76); mem_set8(raw, 2, 84); mem_set8(raw, 3, 82);
+    mem_set8(raw, 4, 68); mem_set8(raw, 5, 66); mem_set8(raw, 6, 49); mem_set8(raw, 7, 48);
+    let cs = db_checksum(db, 8208);
+    mem_set64(raw, 1, cs);
+    let i = 0;
+    while (i < 8208) {
+        mem_set8(raw, 16 + i, mem_get8(db, i));
+        i = i + 1;
+    }
+    return file_write(path, raw, 8224);
+}
+
+fn db_load(db, path) {
+    let raw = alloc(8224);
+    let nr = file_read(path, raw, 8224);
+    if (nr < 8224) { return 0 - 1; }
+    if (mem_get8(raw, 0) != 65 || mem_get8(raw, 1) != 76 || mem_get8(raw, 2) != 84 || mem_get8(raw, 3) != 82) { return 0 - 1; }
+    if (mem_get8(raw, 4) != 68 || mem_get8(raw, 5) != 66 || mem_get8(raw, 6) != 49 || mem_get8(raw, 7) != 48) { return 0 - 1; }
+    let saved_cs = mem_get64(raw, 1);
+    let calc_cs = db_checksum(raw + 16, 8208);
+    if (saved_cs != calc_cs) { return 0 - 1; }
+    let i = 0;
+    while (i < 8208) {
+        mem_set8(db, i, mem_get8(raw, 16 + i));
+        i = i + 1;
+    }
+    return mem_get64(db, 0);
+}

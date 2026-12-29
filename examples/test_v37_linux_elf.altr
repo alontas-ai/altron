@@ -1,0 +1,5 @@
+#@target_linux
+struct Metric { a, b }
+let msg = "\x1b[32m[ALTRON v37.0 LINUX ELF64 PASS]\x1b[0m Native x86-64 syscall stdout (0% libc)!\n";
+linux_syscall3(1, 1, msg, 81);
+return 42;

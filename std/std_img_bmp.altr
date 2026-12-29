@@ -1,0 +1,87 @@
+# ==============================================================================
+# ALTRON v14.0 Module 44: Pure-ALTRON 24-bit BMP Image Framebuffer & Drawing
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_heap.altr";
+
+fn _bmp_u16(buf, off: int, v: int) {
+    mem_set8(buf, off + 0, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+}
+
+fn _bmp_u32(buf, off: int, v: int) {
+    mem_set8(buf, off + 0, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+    mem_set8(buf, off + 2, (v >> 16) & 255);
+    mem_set8(buf, off + 3, (v >> 24) & 255);
+}
+
+# Returns descriptor: [0]=w, [1]=h, [2]=stride, [3]=pixels_ptr
+fn bmp_create(os_heap, w: int, h: int) -> int {
+    let stride = ((w * 3 + 3) / 4) * 4;
+    let desc = alloc(32);
+    let pix = heap_alloc(os_heap, stride * h);
+    mem_set64(desc, 0, w);
+    mem_set64(desc, 1, h);
+    mem_set64(desc, 2, stride);
+    mem_set64(desc, 3, pix);
+    return desc;
+}
+
+fn bmp_set_pixel(img, x: int, y: int, r: int, g: int, b: int) {
+    let w = mem_get64(img, 0);
+    let h = mem_get64(img, 1);
+    if (x < 0 || x >= w || y < 0 || y >= h) { return; }
+    let stride = mem_get64(img, 2);
+    let pix = mem_get64(img, 3);
+    # BMP stores bottom-up BGR
+    let row = (h - 1 - y) * stride;
+    let off = row + x * 3;
+    mem_set8(pix, off + 0, b & 255);
+    mem_set8(pix, off + 1, g & 255);
+    mem_set8(pix, off + 2, r & 255);
+}
+
+fn bmp_fill_rect(img, x0: int, y0: int, rw: int, rh: int, r: int, g: int, b: int) {
+    for (let dy = 0; dy < rh; dy += 1) {
+        for (let dx = 0; dx < rw; dx += 1) {
+            bmp_set_pixel(img, x0 + dx, y0 + dy, r, g, b);
+        }
+    }
+}
+
+fn bmp_draw_circle(img, cx: int, cy: int, rad: int, r: int, g: int, b: int) {
+    let r2 = rad * rad;
+    for (let dy = 0 - rad; dy <= rad; dy += 1) {
+        for (let dx = 0 - rad; dx <= rad; dx += 1) {
+            if (dx * dx + dy * dy <= r2) {
+                bmp_set_pixel(img, cx + dx, cy + dy, r, g, b);
+            }
+        }
+    }
+}
+
+fn bmp_save(os_heap, img, path) -> int {
+    let w = mem_get64(img, 0);
+    let h = mem_get64(img, 1);
+    let stride = mem_get64(img, 2);
+    let pix = mem_get64(img, 3);
+    let img_sz = stride * h;
+    let total = 54 + img_sz;
+    let out = heap_alloc(os_heap, total);
+    if (out == 0) { return 0; }
+    for (let z = 0; z < 54; z += 1) { mem_set8(out, z, 0); }
+    mem_set8(out, 0, 66); mem_set8(out, 1, 77);  # "BM"
+    _bmp_u32(out, 2, total);
+    _bmp_u32(out, 10, 54);
+    _bmp_u32(out, 14, 40);                       # BITMAPINFOHEADER
+    _bmp_u32(out, 18, w);
+    _bmp_u32(out, 22, h);
+    _bmp_u16(out, 26, 1);                        # planes
+    _bmp_u16(out, 28, 24);                       # 24-bit BGR
+    _bmp_u32(out, 34, img_sz);
+    mem_copy(out + 54, pix, img_sz);
+    file_write(path, out, total);
+    return total;
+}

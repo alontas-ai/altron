@@ -1,0 +1,49 @@
+# ==============================================================================
+# ALTRON v37.0 Module 97: Native Win32 GUI & Desktop Primitives (user32.dll)
+# 100% Pure ALTRON — 0% Python, 0% C Runtime, direct user32.dll native dialogs
+# ==============================================================================
+
+fn win32_gui_init(gui) -> int {
+    mem_set64(gui, 0, 0);
+    let hu = ffi_load("user32.dll");
+    if (hu == 0) { return 0; }
+    mem_set64(gui, 1, ffi_sym(hu, "MessageBoxA"));
+    mem_set64(gui, 2, ffi_sym(hu, "MessageBeep"));
+    mem_set64(gui, 3, ffi_sym(hu, "GetSystemMetrics"));
+    if (mem_get64(gui, 1) == 0) { return 0; }
+    mem_set64(gui, 0, 1);
+    return 1;
+}
+
+# MB_OK | MB_ICONINFORMATION = 0x40 (64)
+fn win32_msgbox_info(gui, title, body) -> int {
+    if (mem_get64(gui, 0) == 0) { return 0; }
+    return ffi_call4(mem_get64(gui, 1), 0, body, title, 64);
+}
+
+# MB_OK | MB_ICONWARNING = 0x30 (48)
+fn win32_msgbox_warn(gui, title, body) -> int {
+    if (mem_get64(gui, 0) == 0) { return 0; }
+    return ffi_call4(mem_get64(gui, 1), 0, body, title, 48);
+}
+
+# MB_YESNO | MB_ICONQUESTION = 0x24 (36) -> returns 6 (IDYES) or 7 (IDNO)
+fn win32_msgbox_yesno(gui, title, body) -> int {
+    if (mem_get64(gui, 0) == 0) { return 0; }
+    return ffi_call4(mem_get64(gui, 1), 0, body, title, 36);
+}
+
+fn win32_beep(gui, utype: int) -> int {
+    if (mem_get64(gui, 0) == 0 || mem_get64(gui, 2) == 0) { return 0; }
+    return ffi_call1(mem_get64(gui, 2), utype);
+}
+
+fn win32_screen_w(gui) -> int {
+    if (mem_get64(gui, 0) == 0 || mem_get64(gui, 3) == 0) { return 0; }
+    return ffi_call1(mem_get64(gui, 3), 0);
+}
+
+fn win32_screen_h(gui) -> int {
+    if (mem_get64(gui, 0) == 0 || mem_get64(gui, 3) == 0) { return 0; }
+    return ffi_call1(mem_get64(gui, 3), 1);
+}

@@ -1,0 +1,212 @@
+# ==============================================================================
+# ALTRON v9.0 Module 34: Pure-FP32 Ampere (sm_86) CUDA Driver Bindings
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# 0% CUDA Toolkit / 0% nvcc — Direct nvcuda.dll Driver API + Pure FP32 PTX v9.0
+# ==============================================================================
+
+fn _cu9_set_u32(ptr, idx: int, val: int) {
+    let off = idx * 4;
+    mem_set8(ptr, off + 0, val & 255);
+    mem_set8(ptr, off + 1, (val >> 8) & 255);
+    mem_set8(ptr, off + 2, (val >> 16) & 255);
+    mem_set8(ptr, off + 3, (val >> 24) & 255);
+}
+
+fn cuda_qwen_v9_init(cu_st, gguf_base, gguf_size: int, max_x_elems: int, max_y_elems: int) -> int {
+    mem_set64(cu_st, 0, 0);
+    let h_cu = ffi_load("nvcuda.dll");
+    if (h_cu == 0) { return 0; }
+
+    let fn_init = ffi_sym(h_cu, "cuInit");
+    let fn_dev_get = ffi_sym(h_cu, "cuDeviceGet");
+    let fn_ctx_create = ffi_sym(h_cu, "cuCtxCreate_v2");
+    let fn_mod_load = ffi_sym(h_cu, "cuModuleLoadData");
+    let fn_mod_fn = ffi_sym(h_cu, "cuModuleGetFunction");
+    let fn_alloc = ffi_sym(h_cu, "cuMemAlloc_v2");
+    let fn_htod = ffi_sym(h_cu, "cuMemcpyHtoD_v2");
+    let fn_dtoh = ffi_sym(h_cu, "cuMemcpyDtoH_v2");
+    let fn_launch = ffi_sym(h_cu, "cuLaunchKernel");
+    let fn_sync = ffi_sym(h_cu, "cuCtxSynchronize");
+
+    if (fn_init == 0 || fn_mod_load == 0 || fn_launch == 0) { return 0; }
+    if (ffi_call1(fn_init, 0) != 0) { return 0; }
+
+    let box = alloc(256);
+    if (ffi_call2(fn_dev_get, box, 0) != 0) { return 0; }
+    let dev = mem_get64(box, 0) & 4294967295;
+    if (ffi_call3(fn_ctx_create, box + 8, 0, dev) != 0) { return 0; }
+
+    let hk32_v9 = ffi_load("kernel32.dll");
+    let fn_va_v9 = ffi_sym(hk32_v9, "VirtualAlloc");
+    let ptx_buf = 0;
+    if (fn_va_v9 != 0) { ptx_buf = ffi_call4(fn_va_v9, 0, 65536, 12288, 4); }
+    if (ptx_buf == 0) { return 0; }
+    let ptx_len = file_read("altr_qwen_kernels_v12_tensor.ptx", ptx_buf, 65535);
+    if (ptx_len <= 0) { return 0; }
+    mem_set8(ptx_buf, ptx_len, 0);
+
+    if (ffi_call2(fn_mod_load, box + 16, ptx_buf) != 0) { return 0; }
+    let mod_h = mem_get64(box, 2);
+
+    ffi_call3(fn_mod_fn, box + 24, mod_h, "altr_q4k_matvec_f32");
+    ffi_call3(fn_mod_fn, box + 32, mod_h, "altr_q6k_matvec_f32");
+    ffi_call3(fn_mod_fn, box + 40, mod_h, "altr_argmax_f32");
+    ffi_call3(fn_mod_fn, box + 48, mod_h, "altr_rmsnorm_f32");
+    ffi_call3(fn_mod_fn, box + 56, mod_h, "altr_rope_neox_f32");
+    ffi_call3(fn_mod_fn, box + 64, mod_h, "altr_swiglu_f32");
+    ffi_call3(fn_mod_fn, box + 72, mod_h, "altr_logit_mask_f32");
+    ffi_call3(fn_mod_fn, box + 80, mod_h, "altr_flash_attn_f32");
+
+    let fn_q4k = mem_get64(box, 3);
+    let fn_q6k = mem_get64(box, 4);
+    let fn_amx = mem_get64(box, 5);
+    let fn_rms = mem_get64(box, 6);
+    let fn_rop = mem_get64(box, 7);
+    let fn_swi = mem_get64(box, 8);
+    let fn_msk = mem_get64(box, 9);
+    let fn_fat = mem_get64(box, 10);
+
+    if (fn_q4k == 0 || fn_fat == 0) { return 0; }
+
+    # Pure FP32 device buffers (4 bytes per element — 2x smaller & 64x faster than FP64!)
+    ffi_call2(fn_alloc, box + 96, gguf_size);
+    ffi_call2(fn_alloc, box + 104, max_x_elems * 4);
+    ffi_call2(fn_alloc, box + 112, max_y_elems * 4);
+    ffi_call2(fn_alloc, box + 120, 64);
+
+    let d_gguf = mem_get64(box, 12);
+    let d_x = mem_get64(box, 13);
+    let d_y = mem_get64(box, 14);
+    let d_amx = mem_get64(box, 15);
+    if (d_gguf == 0 || d_x == 0 || d_y == 0) { return 0; }
+
+    ffi_call3(fn_htod, d_gguf, gguf_base, gguf_size);
+    ffi_call0(fn_sync);
+
+    mem_set64(cu_st, 0, 1);
+    mem_set64(cu_st, 1, fn_q4k);
+    mem_set64(cu_st, 2, fn_q6k);
+    mem_set64(cu_st, 3, fn_amx);
+    mem_set64(cu_st, 4, fn_rms);
+    mem_set64(cu_st, 5, fn_rop);
+    mem_set64(cu_st, 6, fn_swi);
+    mem_set64(cu_st, 7, fn_msk);
+    mem_set64(cu_st, 8, fn_fat);
+    mem_set64(cu_st, 9, fn_htod);
+    mem_set64(cu_st, 10, fn_dtoh);
+    mem_set64(cu_st, 11, fn_launch);
+    mem_set64(cu_st, 12, fn_sync);
+    mem_set64(cu_st, 13, d_gguf);
+    mem_set64(cu_st, 14, d_x);
+    mem_set64(cu_st, 15, d_y);
+    mem_set64(cu_st, 16, d_amx);
+    mem_set64(cu_st, 17, alloc(256));
+    mem_set64(cu_st, 18, alloc(256));
+    mem_set64(cu_st, 19, alloc(96));
+    return 1;
+}
+
+fn cuda_launch_flash_attn_v9(cu_st, d_out: int, d_q: int, d_kvk: int, d_kvv: int, n_heads: int, head_dim: int, kv_dim: int, kv_mul: int, seq_len: int) -> int {
+    if (mem_get64(cu_st, 0) == 0) { return 0; }
+    let fn_fat = mem_get64(cu_st, 8);
+    let fn_launch = mem_get64(cu_st, 11);
+    if (fn_fat == 0 || fn_launch == 0) { return 0; }
+
+    let vals = mem_get64(cu_st, 17);
+    let ptrs = mem_get64(cu_st, 18);
+    mem_set64(vals, 0, d_out);
+    mem_set64(vals, 1, d_q);
+    mem_set64(vals, 2, d_kvk);
+    mem_set64(vals, 3, d_kvv);
+    _cu9_set_u32(vals, 8, head_dim);
+    _cu9_set_u32(vals, 9, kv_dim);
+    _cu9_set_u32(vals, 10, kv_mul);
+    _cu9_set_u32(vals, 11, seq_len);
+
+    mem_set64(ptrs, 0, vals);
+    mem_set64(ptrs, 1, vals + 8);
+    mem_set64(ptrs, 2, vals + 16);
+    mem_set64(ptrs, 3, vals + 24);
+    mem_set64(ptrs, 4, vals + 32);
+    mem_set64(ptrs, 5, vals + 36);
+    mem_set64(ptrs, 6, vals + 40);
+    mem_set64(ptrs, 7, vals + 44);
+
+    let l_args = mem_get64(cu_st, 19);
+    mem_set64(l_args, 0, fn_fat);
+    mem_set64(l_args, 1, n_heads);
+    mem_set64(l_args, 2, 1);
+    mem_set64(l_args, 3, 1);
+    mem_set64(l_args, 4, head_dim);
+    mem_set64(l_args, 5, 1);
+    mem_set64(l_args, 6, 1);
+    mem_set64(l_args, 7, 0);
+    mem_set64(l_args, 8, 0);
+    mem_set64(l_args, 9, ptrs);
+    mem_set64(l_args, 10, 0);
+    let r = ffi_call11_arr(fn_launch, l_args);
+    if (r == 0) { return 1; }
+    return 0;
+}
+
+fn cuda_launch_swiglu_v9(cu_st, d_gate: int, d_up: int, n_elems: int) -> int {
+    if (mem_get64(cu_st, 0) == 0) { return 0; }
+    let fn_swi = mem_get64(cu_st, 6);
+    let fn_launch = mem_get64(cu_st, 11);
+    if (fn_swi == 0 || fn_launch == 0) { return 0; }
+    let vals = mem_get64(cu_st, 17);
+    let ptrs = mem_get64(cu_st, 18);
+    mem_set64(vals, 0, d_gate);
+    mem_set64(vals, 1, d_up);
+    _cu9_set_u32(vals, 4, n_elems);
+    mem_set64(ptrs, 0, vals);
+    mem_set64(ptrs, 1, vals + 8);
+    mem_set64(ptrs, 2, vals + 16);
+    let blocks = (n_elems + 255) / 256;
+    let l_args = mem_get64(cu_st, 19);
+    mem_set64(l_args, 0, fn_swi);
+    mem_set64(l_args, 1, blocks);
+    mem_set64(l_args, 2, 1);
+    mem_set64(l_args, 3, 1);
+    mem_set64(l_args, 4, 256);
+    mem_set64(l_args, 5, 1);
+    mem_set64(l_args, 6, 1);
+    mem_set64(l_args, 7, 0);
+    mem_set64(l_args, 8, 0);
+    mem_set64(l_args, 9, ptrs);
+    mem_set64(l_args, 10, 0);
+    let r = ffi_call11_arr(fn_launch, l_args);
+    if (r == 0) { return 1; }
+    return 0;
+}
+
+fn cuda_launch_logit_mask_v9(cu_st, d_logits: int, d_bitmask: int, vocab_sz: int) -> int {
+    if (mem_get64(cu_st, 0) == 0) { return 0; }
+    let fn_msk = mem_get64(cu_st, 7);
+    let fn_launch = mem_get64(cu_st, 11);
+    if (fn_msk == 0 || fn_launch == 0) { return 0; }
+    let vals = mem_get64(cu_st, 17);
+    let ptrs = mem_get64(cu_st, 18);
+    mem_set64(vals, 0, d_logits);
+    mem_set64(vals, 1, d_bitmask);
+    _cu9_set_u32(vals, 4, vocab_sz);
+    mem_set64(ptrs, 0, vals);
+    mem_set64(ptrs, 1, vals + 8);
+    mem_set64(ptrs, 2, vals + 16);
+    let blocks = (vocab_sz + 255) / 256;
+    let l_args = mem_get64(cu_st, 19);
+    mem_set64(l_args, 0, fn_msk);
+    mem_set64(l_args, 1, blocks);
+    mem_set64(l_args, 2, 1);
+    mem_set64(l_args, 3, 1);
+    mem_set64(l_args, 4, 256);
+    mem_set64(l_args, 5, 1);
+    mem_set64(l_args, 6, 1);
+    mem_set64(l_args, 7, 0);
+    mem_set64(l_args, 8, 0);
+    mem_set64(l_args, 9, ptrs);
+    mem_set64(l_args, 10, 0);
+    let r = ffi_call11_arr(fn_launch, l_args);
+    if (r == 0) { return 1; }
+    return 0;
+}

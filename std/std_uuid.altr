@@ -1,0 +1,30 @@
+# ==============================================================================
+# ALTRON v14.0 Module 49: Pure-ALTRON RFC-4122 UUID v4 Generator
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_rand.altr";
+
+fn _uuid_hex(v: int) -> int {
+    let n = v & 15;
+    if (n < 10) { return 48 + n; }
+    return 97 + (n - 10);
+}
+
+# Writes 36-char UUID v4 + NUL into out_buf (37+ bytes)
+fn uuid_v4_gen(rng_st, out_buf) -> int {
+    let o = 0;
+    for (let i = 0; i < 32; i += 1) {
+        if (i == 8 || i == 12 || i == 16 || i == 20) {
+            mem_set8(out_buf, o, 45); # '-'
+            o = o + 1;
+        }
+        let nib = rng_range(rng_st, 16);
+        if (i == 12) { nib = 4; }
+        if (i == 16) { nib = 8 | (nib & 3); }
+        mem_set8(out_buf, o, _uuid_hex(nib));
+        o = o + 1;
+    }
+    mem_set8(out_buf, o, 0);
+    return o;
+}

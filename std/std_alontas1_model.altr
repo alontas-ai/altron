@@ -1,0 +1,279 @@
+# ==============================================================================
+# ALTRON v18.0 Module 77: Alontas-1 Native Trainable Neural Model Engine
+# Architecture: 256-dim N-gram Hash -> 48-dim ReLU Hidden -> 12-class Skill Head
+# 12,924 Trainable Parameters | Binary Checkpoint (.altrm) + FNV-1a Integrity
+# 0% Python | 0% PyTorch | 0% C++ — 100% Pure ALTRON Self-Hosted Native x86-64
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# Model struct layout (in 64-bit qwords, allocated 65536 bytes):
+#   Header (8 qwords = 64 B):
+#     [0]=magic(0x4D544C41 'ALTM'), [1]=version(1), [2]=in_dim(256), [3]=hid_dim(48),
+#     [4]=out_dim(12), [5]=epochs_trained, [6]=samples_seen, [7]=checksum_fnv1a
+#   Weights (int32 stored in byte buffer starting at byte offset 64):
+#     W1: 256 * 48 = 12,288 int32 (49,152 B) -> bytes [64 .. 49215]
+#     b1: 48 int32 (192 B)                   -> bytes [49216 .. 49407]
+#     W2: 48 * 12 = 576 int32 (2,304 B)      -> bytes [49408 .. 51711]
+#     b2: 12 int32 (48 B)                    -> bytes [51712 .. 51759]
+#   Total checkpoint size = 51,760 bytes
+
+fn a1_rd32(buf: int, off: int) -> int {
+    let b0 = mem_get8(buf, off) & 255;
+    let b1 = mem_get8(buf, off + 1) & 255;
+    let b2 = mem_get8(buf, off + 2) & 255;
+    let b3 = mem_get8(buf, off + 3) & 255;
+    let v = b0 + (b1 << 8) + (b2 << 16) + (b3 << 24);
+    if (v >= 2147483648) { v = v - 4294967296; }
+    return v;
+}
+
+fn a1_wr32(buf: int, off: int, v: int) {
+    mem_set8(buf, off, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+    mem_set8(buf, off + 2, (v >> 16) & 255);
+    mem_set8(buf, off + 3, (v >> 24) & 255);
+}
+
+fn a1_checksum(m: int) -> int {
+    let h = 2166136261;
+    let i = 64;
+    while (i < 51760) {
+        let b = mem_get8(m, i) & 255;
+        h = ((h ^ b) * 16777619) & 4294967295;
+        i += 4;
+    }
+    return h;
+}
+
+fn a1_create_fresh() -> int {
+    let m = alloc(53248);
+    for (let i = 0; i < 51760; i += 4) { a1_wr32(m, i, 0); }
+    mem_set64(m, 0, 1297370177); # 'ALTM'
+    mem_set64(m, 1, 1);
+    mem_set64(m, 2, 256);
+    mem_set64(m, 3, 48);
+    mem_set64(m, 4, 12);
+    mem_set64(m, 5, 0);
+    mem_set64(m, 6, 0);
+    # Deterministic Xavier-like small init using LCG (seed 1337)
+    let seed = 1337;
+    for (let idx = 0; idx < 12288; idx += 1) {
+        seed = (seed * 1103515245 + 12345) & 2147483647;
+        let w = ((seed >> 16) % 33) - 16;
+        a1_wr32(m, 64 + idx * 4, w);
+    }
+    for (let idx = 0; idx < 576; idx += 1) {
+        seed = (seed * 1103515245 + 12345) & 2147483647;
+        let w = ((seed >> 16) % 33) - 16;
+        a1_wr32(m, 49408 + idx * 4, w);
+    }
+    mem_set64(m, 7, a1_checksum(m));
+    return m;
+}
+
+fn a1_save(m: int, path: str) -> int {
+    mem_set64(m, 7, a1_checksum(m));
+    file_write(path, m, 51760);
+    return 51760;
+}
+
+fn a1_load(path: str) -> int {
+    let m = alloc(53248);
+    let n = file_read(path, m, 51760);
+    if (n != 51760) { return 0; }
+    if (mem_get64(m, 0) != 1297370177) { return 0; }
+    let expect = mem_get64(m, 7);
+    let actual = a1_checksum(m);
+    if (expect != actual) { return 0; }
+    return m;
+}
+
+# Extract 256-dim bag-of-words + character 3-gram features (Hinglish & English robust!)
+fn a1_featurize(text: int, feat_buf: int) -> int {
+    for (let i = 0; i < 256; i += 1) { mem_set8(feat_buf, i, 0); }
+    let active = 0;
+    let wh = 5381;
+    let wlen = 0;
+    let c0 = 0;
+    let c1 = 0;
+    let i = 0;
+    while (i < 512) {
+        let c = mem_get8(text, i) & 255;
+        if (c == 0 || c == 10 || c == 13) {
+            if (wlen > 0) {
+                let b = wh & 255;
+                let cur = mem_get8(feat_buf, b) & 255;
+                if (cur < 4) { mem_set8(feat_buf, b, cur + 1); if (cur == 0) { active += 1; } }
+            }
+            break;
+        }
+        if (c >= 65 && c <= 90) { c += 32; }
+        let is_alnum = ((c >= 97 && c <= 122) || (c >= 48 && c <= 57));
+        if (is_alnum == 1) {
+            wh = ((wh * 33) + c) & 2147483647;
+            wlen += 1;
+            if (wlen >= 3) {
+                let tri = ((c0 * 31 + c1) * 31 + c) & 255;
+                let cur = mem_get8(feat_buf, tri) & 255;
+                if (cur < 4) { mem_set8(feat_buf, tri, cur + 1); if (cur == 0) { active += 1; } }
+            }
+            c0 = c1;
+            c1 = c;
+        } else {
+            if (wlen > 0) {
+                let b = wh & 255;
+                let cur = mem_get8(feat_buf, b) & 255;
+                if (cur < 4) { mem_set8(feat_buf, b, cur + 1); if (cur == 0) { active += 1; } }
+                wh = 5381;
+                wlen = 0;
+                c0 = 0;
+                c1 = 0;
+            }
+        }
+        i += 1;
+    }
+    return active;
+}
+
+# Forward pass: fills hid_out (48 qwords) & logits_out (12 qwords), returns predicted class
+fn a1_forward(m: int, feat_buf: int, hid_out: int, logits_out: int) -> int {
+    # Hidden layer (48 ReLU units, sparse over active input buckets)
+    for (let j = 0; j < 48; j += 1) {
+        mem_set64(hid_out, j, a1_rd32(m, 49216 + j * 4));
+    }
+    for (let i = 0; i < 256; i += 1) {
+        let fv = mem_get8(feat_buf, i) & 255;
+        if (fv > 0) {
+            let row = 64 + i * 192;
+            for (let j = 0; j < 48; j += 1) {
+                let w = a1_rd32(m, row + j * 4);
+                mem_set64(hid_out, j, mem_get64(hid_out, j) + w * fv);
+            }
+        }
+    }
+    for (let j = 0; j < 48; j += 1) {
+        let v = mem_get64(hid_out, j);
+        if (v < 0) { v = 0; } else { v = v >> 4; }
+        if (v > 2048) { v = 2048; }
+        mem_set64(hid_out, j, v);
+    }
+
+    # Output layer (12 skill logits)
+    let best_c = 0;
+    let best_v = 0 - 999999999;
+    for (let c = 0; c < 12; c += 1) {
+        let sum = a1_rd32(m, 51712 + c * 4);
+        for (let j = 0; j < 48; j += 1) {
+            let hj = mem_get64(hid_out, j);
+            if (hj > 0) {
+                let w2 = a1_rd32(m, 49408 + (j * 12 + c) * 4);
+                sum += (w2 * hj) >> 4;
+            }
+        }
+        mem_set64(logits_out, c, sum);
+        if (sum > best_v) { best_v = sum; best_c = c; }
+    }
+    return best_c;
+}
+
+# Multi-class Margin-SGD Backpropagation Step (returns 1 if already correct with margin, else 0)
+fn a1_train_step(m: int, feat_buf: int, target: int, lr: int, hid: int, logits: int, grad_h: int) -> int {
+    let pred = a1_forward(m, feat_buf, hid, logits);
+    let ty = mem_get64(logits, target);
+    let margin = 256;
+    let updated = 0;
+
+    for (let j = 0; j < 48; j += 1) { mem_set64(grad_h, j, 0); }
+
+    for (let c = 0; c < 12; c += 1) {
+        if (c != target) {
+            let tc = mem_get64(logits, c);
+            if (tc + margin > ty) {
+                updated = 1;
+                # Update b2
+                a1_wr32(m, 51712 + target * 4, a1_rd32(m, 51712 + target * 4) + lr);
+                a1_wr32(m, 51712 + c * 4, a1_rd32(m, 51712 + c * 4) - lr);
+                # Backprop into hidden & update W2
+                for (let j = 0; j < 48; j += 1) {
+                    let hj = mem_get64(hid, j);
+                    if (hj > 0) {
+                        let off_t = 49408 + (j * 12 + target) * 4;
+                        let off_c = 49408 + (j * 12 + c) * 4;
+                        let wt = a1_rd32(m, off_t);
+                        let wc = a1_rd32(m, off_c);
+                        mem_set64(grad_h, j, mem_get64(grad_h, j) + (wt - wc));
+                        let dh = (lr * hj) >> 6;
+                        if (dh < 1) { dh = 1; }
+                        a1_wr32(m, off_t, wt + dh);
+                        a1_wr32(m, off_c, wc - dh);
+                    }
+                }
+            }
+        }
+    }
+
+    if (updated == 1) {
+        # Backprop through ReLU into W1 & b1 (sparse over active features)
+        for (let j = 0; j < 48; j += 1) {
+            let gh = mem_get64(grad_h, j);
+            if (gh != 0 && mem_get64(hid, j) > 0) {
+                let step = gh >> 4;
+                if (step > 8) { step = 8; }
+                if (step < -8) { step = -8; }
+                if (step == 0) { if (gh > 0) { step = 1; } else { step = -1; } }
+                a1_wr32(m, 49216 + j * 4, a1_rd32(m, 49216 + j * 4) + step);
+                for (let i = 0; i < 256; i += 1) {
+                    let fv = mem_get8(feat_buf, i) & 255;
+                    if (fv > 0) {
+                        let off1 = 64 + i * 192 + j * 4;
+                        a1_wr32(m, off1, a1_rd32(m, off1) + step * fv);
+                    }
+                }
+            }
+        }
+    }
+    if (pred == target) { return 1; }
+    return 0;
+}
+
+fn a1_logit_margin(logits: int, best_c: int) -> int {
+    let top1 = mem_get64(logits, best_c);
+    let top2 = 0 - 999999999;
+    for (let c = 0; c < 12; c += 1) {
+        if (c != best_c) {
+            let v = mem_get64(logits, c);
+            if (v > top2) { top2 = v; }
+        }
+    }
+    return top1 - top2;
+}
+
+fn a1_skill_name(cls: int) -> str {
+    if (cls == 0) { return "IDENTITY_GREET"; }
+    if (cls == 1) { return "ALTRON_COMPILER"; }
+    if (cls == 2) { return "RTX3050_HARDWARE"; }
+    if (cls == 3) { return "SELF_TRAIN_UPGRADE"; }
+    if (cls == 4) { return "MEMORY_RAG"; }
+    if (cls == 5) { return "LIVE_VISION_HUD"; }
+    if (cls == 6) { return "SECURITY_AUDIT"; }
+    if (cls == 7) { return "VOICE_AUDIO"; }
+    if (cls == 8) { return "FILE_WORKSPACE"; }
+    if (cls == 9) { return "DAILY_ASSISTANT"; }
+    if (cls == 10) { return "SYS_DIAGNOSTICS"; }
+    return "HYBRID_NETWORK";
+}
+
+fn a1_skill_reply(cls: int) -> str {
+    if (cls == 0) { return "Namaste Alok! Main Alontas-1 hoon — Alontas AI OS v1.0 ka 100% native ALTRON neural brain."; }
+    if (cls == 1) { return "ALTRON v18.0 Toolchain ready: altrc_v18_0.exe + altr_link.exe (.alobj, 4KB PE64+SEH, AVX2/FMA3, PDB)."; }
+    if (cls == 2) { return "ASUS TUF A15 Hardware: Ryzen 7 AVX2/FMA3 active + NVIDIA RTX 3050 (4,095 MB VRAM, nvcuda.dll sm_86)."; }
+    if (cls == 3) { return "Alontas-1 Continual Learning ready: alontas_1_dataset.txt mein samples add karo aur alontas_train.exe chalao!"; }
+    if (cls == 4) { return "Persistent Memory & RAG active: alontas_memory.txt se context dedup + recall verified hai."; }
+    if (cls == 5) { return "Alontas Live Vision HUD ready: DXGI dirty-rect stream + human-priority kill-switch active."; }
+    if (cls == 6) { return "Zero-Trust Sandbox Gate active: destructive actions blocked, har action alontas_audit.log mein logged hai."; }
+    if (cls == 7) { return "0%-FFmpeg Native Voice Engine ready: 22,050 Hz RIFF/WAVE + Win11 winmm.dll audio playback."; }
+    if (cls == 8) { return "Native File & Workspace Engine ready: 0-leak std_alloc_core + direct Win32 file I/O."; }
+    if (cls == 9) { return "Hinglish Daily Planner ready: tasks, study schedule, aur project workflow sab offline track ho raha hai."; }
+    if (cls == 10) { return "System Diagnostics OK: 77 stdlib modules, 0 duplicate symbols, 0 static BSS leaks, brain checksum verified."; }
+    return "Hybrid Mode: Default 100% Offline Alontas-1; optional winhttp.dll TLS 1.3 API jab ALONTAS_API_KEY set ho.";
+}

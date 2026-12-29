@@ -1,0 +1,145 @@
+# ==============================================================================
+# ALTRON v15.0 Module 54: Native Semantic Keyword/N-Gram RAG & Memory Consolidator
+# Solves Market Gap 1: Stateless local AI (zero Python, zero ChromaDB)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_heap.altr";
+
+fn _mrag_low(c: int) -> int {
+    let b = c & 255;
+    if (b >= 65 && b <= 90) { return b + 32; }
+    return b;
+}
+
+fn _mrag_is_alnum(c: int) -> int {
+    let b = _mrag_low(c);
+    if (b >= 97 && b <= 122) { return 1; }
+    if (b >= 48 && b <= 57) { return 1; }
+    return 0;
+}
+
+fn _mrag_match_word_in_line(line_ptr, line_len: int, w_ptr, w_len: int) -> int {
+    if (w_len < 2 || line_len < w_len) { return 0; }
+    let limit = line_len - w_len;
+    for (let i = 0; i <= limit; i += 1) {
+        let ok = 1;
+        for (let j = 0; j < w_len; j += 1) {
+            if (_mrag_low(mem_get8(line_ptr, i + j)) != _mrag_low(mem_get8(w_ptr, j))) {
+                ok = 0;
+                break;
+            }
+        }
+        if (ok == 1) { return 1; }
+    }
+    return 0;
+}
+
+fn mrag_score_line(query_ptr, q_len: int, line_ptr, l_len: int) -> int {
+    let score = 0;
+    let i = 0;
+    while (i < q_len) {
+        while (i < q_len && _mrag_is_alnum(mem_get8(query_ptr, i)) == 0) {
+            i = i + 1;
+        }
+        let st = i;
+        while (i < q_len && _mrag_is_alnum(mem_get8(query_ptr, i)) == 1) {
+            i = i + 1;
+        }
+        let wlen = i - st;
+        if (wlen >= 3) {
+            if (_mrag_match_word_in_line(line_ptr, l_len, query_ptr + st, wlen) == 1) {
+                score = score + (wlen * 10);
+            }
+        }
+    }
+    return score;
+}
+
+fn mrag_line_hash64(ptr, n: int) -> int {
+    let h = 2166136261;
+    for (let i = 0; i < n; i += 1) {
+        let b = _mrag_low(mem_get8(ptr, i));
+        if (b > 32) {
+            h = (h ^ b) * 16777619;
+            h = h & 2147483647;
+        }
+    }
+    return h;
+}
+
+fn mrag_consolidate_dedup(os_heap, db_path, out_path) -> int {
+    let cap = 65536;
+    let src = heap_alloc(os_heap, cap);
+    let dst = heap_alloc(os_heap, cap);
+    let hashes = heap_alloc(os_heap, 262144); # room for 32768 lines
+    if (src == 0 || dst == 0 || hashes == 0) { return -1; }
+    let n = file_read(db_path, src, cap);
+    if (n <= 0) { return 0; }
+    if (n >= cap) { return -1; } # too big: refuse rather than drop facts
+    let hcount = 0;
+    let out_pos = 0;
+    let i = 0;
+    while (i < n) {
+        let st = i;
+        while (i < n && (mem_get8(src, i) & 255) != 10) {
+            i = i + 1;
+        }
+        let llen = i - st;
+        if (llen > 1) {
+            let lh = mrag_line_hash64(src + st, llen);
+            let dup = 0;
+            for (let k = 0; k < hcount; k += 1) {
+                if (mem_get64(hashes, k) == lh) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup == 0 && hcount < 32768 && out_pos + llen + 1 <= cap) {
+                mem_set64(hashes, hcount, lh);
+                hcount = hcount + 1;
+                mem_copy(dst + out_pos, src + st, llen);
+                mem_set8(dst, out_pos + llen, 10);
+                out_pos = out_pos + llen + 1;
+            }
+        }
+        i = i + 1;
+    }
+    file_write(out_path, dst, out_pos);
+    return hcount;
+}
+
+fn mrag_search_top(os_heap, db_path, query_ptr, q_len: int, best_out, best_cap: int) -> int {
+    let cap = 65536;
+    let src = heap_alloc(os_heap, cap);
+    if (src == 0) { return 0; }
+    let n = file_read(db_path, src, cap - 1);
+    if (n <= 0) { return 0; }
+    let best_score = 0;
+    let best_off = 0;
+    let best_len = 0;
+    let i = 0;
+    while (i < n) {
+        let st = i;
+        while (i < n && (mem_get8(src, i) & 255) != 10) {
+            i = i + 1;
+        }
+        let llen = i - st;
+        if (llen > 1) {
+            let sc = mrag_score_line(query_ptr, q_len, src + st, llen);
+            if (sc > best_score) {
+                best_score = sc;
+                best_off = st;
+                best_len = llen;
+            }
+        }
+        i = i + 1;
+    }
+    if (best_score > 0) {
+        let cp = best_len;
+        if (cp >= best_cap) { cp = best_cap - 1; }
+        mem_copy(best_out, src + best_off, cp);
+        mem_set8(best_out, cp, 0);
+    }
+    return best_score;
+}

@@ -1,0 +1,71 @@
+// ALTRON Standard Library — std_arena.altr
+// Leak-free O(1) Bump Arena Allocator (VirtualAlloc/VirtualFree + alloc fallback)
+
+namespace arena {
+  fn os_alloc(sz) {
+    let k32 = ffi_load("kernel32.dll");
+    if (k32 != 0) {
+      let va = ffi_sym(k32, "VirtualAlloc");
+      if (va != 0) {
+        let p = ffi_call4(va, 0, sz, 12288, 4);
+        if (p != 0) { return p; }
+      }
+    }
+    return alloc(sz);
+  }
+
+  fn os_free(ptr) {
+    if (ptr == 0) { return 0; }
+    let k32 = ffi_load("kernel32.dll");
+    if (k32 != 0) {
+      let vf = ffi_sym(k32, "VirtualFree");
+      if (vf != 0) {
+        return ffi_call3(vf, ptr, 0, 32768);
+      }
+    }
+    return 0;
+  }
+
+  // Layout (32 B): [0]=base, [1]=cap, [2]=used, [3]=alloc_count
+  fn create(cap_bytes) {
+    let a = alloc(32);
+    let base = os_alloc(cap_bytes);
+    mem_set64(a, 0, base);
+    mem_set64(a, 1, cap_bytes);
+    mem_set64(a, 2, 0);
+    mem_set64(a, 3, 0);
+    return a;
+  }
+
+  fn alloc_bytes(a, n) {
+    if (n < 0) { return 0; }
+    let aligned = (n + 7) & (0 - 8);
+    let used = mem_get64(a, 2);
+    let cap = mem_get64(a, 1);
+    if (used + aligned > cap) { return 0; }
+    let base = mem_get64(a, 0);
+    mem_set64(a, 2, used + aligned);
+    mem_set64(a, 3, mem_get64(a, 3) + 1);
+    return base + used;
+  }
+
+  fn used(a) { return mem_get64(a, 2); }
+  fn remaining(a) { return mem_get64(a, 1) - mem_get64(a, 2); }
+  fn count(a) { return mem_get64(a, 3); }
+
+  fn reset(a) {
+    mem_set64(a, 2, 0);
+    mem_set64(a, 3, 0);
+    return 0;
+  }
+
+  fn destroy(a) {
+    let base = mem_get64(a, 0);
+    if (base != 0) { os_free(base); }
+    mem_set64(a, 0, 0);
+    mem_set64(a, 1, 0);
+    mem_set64(a, 2, 0);
+    mem_set64(a, 3, 0);
+    return 0;
+  }
+}

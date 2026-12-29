@@ -1,0 +1,31 @@
+// ALTRON v1.0 Starter #1: CLI + std_vec + std_map + std_arena
+// Compile: altrc examples/01_hello_cli.altr -I std -o hello.exe
+import "std_vec.altr";
+import "std_map.altr";
+import "std_arena.altr";
+
+fn main() {
+    let v = vec::new(8);
+    vec::push(v, 10);
+    vec::push(v, 20);
+    vec::push(v, 30);
+
+    let m = map::new(16);
+    map::set(m, 1001, 42);
+    map::set(m, 1002, 99);
+
+    let a = arena::create(4096);
+    let buf = arena::alloc_bytes(a, 64);
+    mem_set64(buf, 0, 777);
+
+    print_str("ALTRON v1.0 Ready! vec_sum=");
+    print_int(vec::sum(v));
+    print_str(" map_val="); print_int(map::get(m, 1002, -1));
+    print_str(" arena_val="); print_int(mem_get64(buf, 0));
+    print_str("\n");
+
+    arena::destroy(a);
+    map::destroy(m);
+    vec::destroy(v);
+    return 0;
+}

@@ -1,0 +1,73 @@
+# ============================================================================
+# ALTRON v4.0 Standard Library: std_cli.altr
+# Native Windows CLI Arguments: cli_raw(), cli_argc(), cli_argv(idx)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ============================================================================
+
+fn cli_raw() -> str {
+    let k32 = ffi_load("kernel32.dll");
+    if (k32 == 0) { return ""; }
+    let gcl = ffi_sym(k32, "GetCommandLineA");
+    if (gcl == 0) { return ""; }
+    let s = ffi_call0(gcl);
+    if (s == 0) { return ""; }
+    return s;
+}
+
+fn cli_argc() -> int {
+    let s = cli_raw();
+    let n = str_len(s);
+    if (n == 0) { return 0; }
+    let count = 0;
+    let i = 0;
+    while (i < n) {
+        while (i < n && (mem_get8(s, i) == 32 || mem_get8(s, i) == 9)) { i += 1; }
+        if (i >= n) { break; }
+        count += 1;
+        if (mem_get8(s, i) == 34) {
+            i += 1;
+            while (i < n && mem_get8(s, i) != 34) { i += 1; }
+            if (i < n) { i += 1; }
+        } else {
+            while (i < n && mem_get8(s, i) != 32 && mem_get8(s, i) != 9) { i += 1; }
+        }
+    }
+    return count;
+}
+
+fn cli_argv(target_idx: int) -> str {
+    let s = cli_raw();
+    let n = str_len(s);
+    if (n == 0 || target_idx < 0) { return ""; }
+    let count = 0;
+    let i = 0;
+    while (i < n) {
+        while (i < n && (mem_get8(s, i) == 32 || mem_get8(s, i) == 9)) { i += 1; }
+        if (i >= n) { break; }
+        let start = i;
+        let end = i;
+        if (mem_get8(s, i) == 34) {
+            i += 1;
+            start = i;
+            while (i < n && mem_get8(s, i) != 34) { i += 1; }
+            end = i;
+            if (i < n) { i += 1; }
+        } else {
+            while (i < n && mem_get8(s, i) != 32 && mem_get8(s, i) != 9) { i += 1; }
+            end = i;
+        }
+        if (count == target_idx) {
+            let len = end - start;
+            let buf = alloc(len + 1);
+            let k = 0;
+            while (k < len) {
+                mem_set8(buf, k, mem_get8(s, start + k));
+                k += 1;
+            }
+            mem_set8(buf, len, 0);
+            return buf;
+        }
+        count += 1;
+    }
+    return "";
+}

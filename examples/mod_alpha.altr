@@ -1,0 +1,4 @@
+const FACTOR = 10;
+struct Vec { x, y }
+fn helper(n) { return n * 2; }
+fn compute(n) { return helper(n) + FACTOR; }

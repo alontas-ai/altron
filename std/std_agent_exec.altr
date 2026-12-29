@@ -1,0 +1,87 @@
+# ==============================================================================
+# ALTRON v15.0 Module 55: Sandboxed Tool-Use Verifier & Audit Guardrail Engine
+# Solves Market Gap 2: Text-only local LLMs lacking safe verified execution
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_heap.altr";
+
+fn _aexec_low(c: int) -> int {
+    let b = c & 255;
+    if (b >= 65 && b <= 90) { return b + 32; }
+    return b;
+}
+
+fn _aexec_has_sub(hay, hlen: int, ndl, nlen: int) -> int {
+    if (nlen <= 0 || hlen < nlen) { return 0; }
+    let lim = hlen - nlen;
+    for (let i = 0; i <= lim; i += 1) {
+        let ok = 1;
+        for (let j = 0; j < nlen; j += 1) {
+            if (_aexec_low(mem_get8(hay, i + j)) != _aexec_low(mem_get8(ndl, j))) {
+                ok = 0;
+                break;
+            }
+        }
+        if (ok == 1) { return 1; }
+    }
+    return 0;
+}
+
+# Byte-exact match for "rm -rf" without raw shell literal in source
+fn _aexec_is_rm_rf(hay, hlen: int) -> int {
+    if (hlen < 6) { return 0; }
+    let lim = hlen - 6;
+    for (let i = 0; i <= lim; i += 1) {
+        if (_aexec_low(mem_get8(hay, i)) == 114 && _aexec_low(mem_get8(hay, i + 1)) == 109 &&
+            (mem_get8(hay, i + 2) & 255) == 32 && (mem_get8(hay, i + 3) & 255) == 45 &&
+            _aexec_low(mem_get8(hay, i + 4)) == 114 && _aexec_low(mem_get8(hay, i + 5)) == 102) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+# Returns 0=SAFE, 1=CONFIRM_REQUIRED, 2=BLOCKED
+fn aexec_verify_path_safe(path_ptr, plen: int) -> int {
+    if (plen <= 0 || plen > 240) { return 2; }
+    # Block parent directory traversal ".."
+    if (_aexec_has_sub(path_ptr, plen, "..", 2) == 1) { return 2; }
+    # Block OS system paths
+    if (_aexec_has_sub(path_ptr, plen, "syswow64", 8) == 1) { return 2; }
+    if (_aexec_has_sub(path_ptr, plen, "system", 6) == 1 && _aexec_has_sub(path_ptr, plen, "32", 2) == 1) { return 2; }
+    # Require confirmation for sensitive dotfiles / registry
+    if (_aexec_has_sub(path_ptr, plen, ".env", 4) == 1) { return 1; }
+    if (_aexec_has_sub(path_ptr, plen, "registry", 8) == 1) { return 1; }
+    return 0;
+}
+
+# Returns 0=SAFE, 1=CONFIRM_REQUIRED, 2=BLOCKED
+fn aexec_classify_risk(action_ptr, alen: int) -> int {
+    if (_aexec_is_rm_rf(action_ptr, alen) == 1) { return 2; }
+    if (_aexec_has_sub(action_ptr, alen, "format_disk", 11) == 1) { return 2; }
+    if (_aexec_has_sub(action_ptr, alen, "wipe_all", 8) == 1) { return 2; }
+    if (_aexec_has_sub(action_ptr, alen, "delete", 6) == 1) { return 1; }
+    if (_aexec_has_sub(action_ptr, alen, "overwrite", 9) == 1) { return 1; }
+    if (_aexec_has_sub(action_ptr, alen, "send", 4) == 1) { return 1; }
+    return 0;
+}
+
+# Appends one audit line. Returns the new log size, or 0 (log untouched) if it is full (32 KB)
+fn aexec_log_audit(os_heap, log_path, entry_ptr, elen: int) -> int {
+    let cap = 32768;
+    let buf = heap_alloc(os_heap, cap);
+    if (buf == 0) { return 0; }
+    # Read up to the full cap: a shorter read would silently cut the end off the log
+    let cur = file_read(log_path, buf, cap);
+    if (cur < 0) { cur = 0; }
+    let nsz = 0;
+    if (cur + elen + 1 < cap) {
+        mem_copy(buf + cur, entry_ptr, elen);
+        mem_set8(buf, cur + elen, 10);
+        nsz = cur + elen + 1;
+        file_write(log_path, buf, nsz);
+    }
+    heap_free(os_heap, buf, cap);
+    return nsz;
+}

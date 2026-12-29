@@ -1,0 +1,48 @@
+# ==============================================================================
+# ALTRON v15.0 Module 57: Anti-Hallucination Confidence & Grounding Gate
+# Solves Market Gap 4: Confident hallucination in small local AI models
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# Computes top-1 vs top-2 logit margin from an int64 array of class logits
+fn fgate_logit_margin(logits_ptr, n_classes: int) -> int {
+    if (n_classes < 2) { return 0; }
+    let top1 = -2147483647;
+    let top2 = -2147483647;
+    for (let i = 0; i < n_classes; i += 1) {
+        let v = mem_get64(logits_ptr, i);
+        if (v > top1) {
+            top2 = top1;
+            top1 = v;
+        } else {
+            if (v > top2) {
+                top2 = v;
+            }
+        }
+    }
+    return top1 - top2;
+}
+
+# Decision gate: returns 0=ANSWER_HIGH_CONF, 1=HEDGE_VERIFY, 2=ABSTAIN_UNKNOWN
+fn fgate_decide(margin: int, rag_score: int, min_margin_high: int, min_margin_abstain: int) -> int {
+    if (margin >= min_margin_high || rag_score >= 60) { return 0; }
+    if (margin < min_margin_abstain && rag_score < 20) { return 2; }
+    return 1;
+}
+
+# Verifies if a required numeric token appears verbatim in evidence buffer
+fn fgate_has_verbatim_token(ev_ptr, ev_len: int, tok_ptr, tok_len: int) -> int {
+    if (tok_len <= 0 || ev_len < tok_len) { return 0; }
+    let lim = ev_len - tok_len;
+    for (let i = 0; i <= lim; i += 1) {
+        let ok = 1;
+        for (let j = 0; j < tok_len; j += 1) {
+            if ((mem_get8(ev_ptr, i + j) & 255) != (mem_get8(tok_ptr, j) & 255)) {
+                ok = 0;
+                break;
+            }
+        }
+        if (ok == 1) { return 1; }
+    }
+    return 0;
+}

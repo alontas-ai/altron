@@ -1,0 +1,40 @@
+# ==============================================================================
+# ALTRON v12.0 Module 38: Stage-3 Zero-Blob Pure-ALTRON Micro-Runtime (rt0)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# 7 Minimal OS Primitives over KERNEL32.dll — 0% C runtime, 0% 24KB blob needed
+# ==============================================================================
+
+fn rt0_init(rt) -> int {
+    mem_set64(rt, 0, 0);
+    let hk = ffi_load("kernel32.dll");
+    if (hk == 0) { return 0; }
+    mem_set64(rt, 1, ffi_sym(hk, "GetStdHandle"));
+    mem_set64(rt, 2, ffi_sym(hk, "WriteFile"));
+    mem_set64(rt, 3, ffi_sym(hk, "VirtualAlloc"));
+    mem_set64(rt, 4, ffi_sym(hk, "VirtualFree"));
+    mem_set64(rt, 5, ffi_sym(hk, "LoadLibraryA"));
+    mem_set64(rt, 6, ffi_sym(hk, "GetProcAddress"));
+    mem_set64(rt, 7, ffi_sym(hk, "ExitProcess"));
+    if (mem_get64(rt, 3) == 0 || mem_get64(rt, 7) == 0) { return 0; }
+    mem_set64(rt, 0, 1);
+    return 1;
+}
+
+fn rt0_valloc(rt, nbytes: int) -> int {
+    if (mem_get64(rt, 0) == 0) { return alloc(nbytes); }
+    return ffi_call4(mem_get64(rt, 3), 0, nbytes, 12288, 4);
+}
+
+fn rt0_vfree(rt, ptr: int) -> int {
+    if (mem_get64(rt, 0) == 0 || ptr == 0) { return 0; }
+    ffi_call3(mem_get64(rt, 4), ptr, 0, 32768);
+    return 1;
+}
+
+fn rt0_write_stdout(rt, buf, nbytes: int) -> int {
+    if (mem_get64(rt, 0) == 0) { return 0; }
+    let h_out = ffi_call1(mem_get64(rt, 1), 0 - 11);
+    let written = alloc(16);
+    ffi_call5(mem_get64(rt, 2), h_out, buf, nbytes, written, 0);
+    return mem_get64(written, 0) & 4294967295;
+}

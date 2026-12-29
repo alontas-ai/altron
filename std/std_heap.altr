@@ -1,0 +1,76 @@
+# ==============================================================================
+# ALTRON v12.0 Module 39: Unlimited VirtualAlloc-Backed OS Heap Allocator
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Permanently breaks the 2 MB static alloc() BSS ceiling on Windows x64!
+# Uses kernel32.dll VirtualAlloc/VirtualFree with graceful host fallback.
+# ==============================================================================
+# Header layout (8 qwords = 64 B):
+#   [0] = win32_ready (1 if kernel32 VirtualAlloc/VirtualFree active, 0 fallback)
+#   [1] = fn_valloc
+#   [2] = fn_vfree
+#   [3] = live_bytes
+#   [4] = peak_bytes
+#   [5] = alloc_count
+#   [6] = free_count
+#   [7] = live_blocks
+
+fn heap_init() -> int {
+    let h = alloc(64);
+    mem_set64(h, 0, 0);
+    mem_set64(h, 1, 0);
+    mem_set64(h, 2, 0);
+    mem_set64(h, 3, 0);
+    mem_set64(h, 4, 0);
+    mem_set64(h, 5, 0);
+    mem_set64(h, 6, 0);
+    mem_set64(h, 7, 0);
+    let hk = ffi_load("kernel32.dll");
+    if (hk != 0) {
+        let va = ffi_sym(hk, "VirtualAlloc");
+        let vf = ffi_sym(hk, "VirtualFree");
+        if (va != 0 && vf != 0) {
+            mem_set64(h, 0, 1);
+            mem_set64(h, 1, va);
+            mem_set64(h, 2, vf);
+        }
+    }
+    return h;
+}
+
+fn heap_alloc(h, nbytes: int) -> int {
+    if (nbytes <= 0) { return 0; }
+    let ptr = 0;
+    if (mem_get64(h, 0) == 1) {
+        # VirtualAlloc(NULL, nbytes, MEM_COMMIT|MEM_RESERVE (0x3000=12288), PAGE_READWRITE (4))
+        ptr = ffi_call4(mem_get64(h, 1), 0, nbytes, 12288, 4);
+    } else {
+        ptr = alloc(nbytes);
+    }
+    if (ptr == 0) { return 0; }
+    let lb = mem_get64(h, 3) + nbytes;
+    mem_set64(h, 3, lb);
+    if (lb > mem_get64(h, 4)) { mem_set64(h, 4, lb); }
+    mem_set64(h, 5, mem_get64(h, 5) + 1);
+    mem_set64(h, 7, mem_get64(h, 7) + 1);
+    return ptr;
+}
+
+fn heap_free(h, ptr: int, nbytes: int) -> int {
+    if (ptr == 0) { return 0; }
+    if (mem_get64(h, 0) == 1) {
+        # VirtualFree(ptr, 0, MEM_RELEASE (0x8000=32768))
+        ffi_call3(mem_get64(h, 2), ptr, 0, 32768);
+    }
+    let lb = mem_get64(h, 3) - nbytes;
+    if (lb < 0) { lb = 0; }
+    mem_set64(h, 3, lb);
+    mem_set64(h, 6, mem_get64(h, 6) + 1);
+    let blk = mem_get64(h, 7);
+    if (blk > 0) { mem_set64(h, 7, blk - 1); }
+    return 1;
+}
+
+fn heap_live_bytes(h) -> int { return mem_get64(h, 3); }
+fn heap_peak_bytes(h) -> int { return mem_get64(h, 4); }
+fn heap_alloc_count(h) -> int { return mem_get64(h, 5); }
+fn heap_free_count(h) -> int { return mem_get64(h, 6); }

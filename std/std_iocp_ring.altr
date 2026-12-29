@@ -1,0 +1,60 @@
+# ==============================================================================
+# ALTRON v15.0 Module 72: Lock-Free SPSC Ring Buffer & Windows IOCP Async Bridge
+# Tier-2 Upgrade #4: Zero-lock parallel Vision + Voice + LLM token streaming
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+# Ring descriptor layout (4 int64 slots): [0]=buf_ptr, [1]=mask (cap-1), [2]=head, [3]=tail
+
+import "std_heap.altr";
+
+fn ring_create(os_heap, pow2_cap: int) -> int {
+    let r = heap_alloc(os_heap, 64);
+    let b = heap_alloc(os_heap, pow2_cap * 8 + 16);
+    if (r == 0 || b == 0) { return 0; }
+    mem_set64(r, 0, b);
+    mem_set64(r, 1, pow2_cap - 1);
+    mem_set64(r, 2, 0);
+    mem_set64(r, 3, 0);
+    return r;
+}
+
+# Lock-free push: returns 1 on success, 0 if ring full
+fn ring_push(r, val: int) -> int {
+    let b    = mem_get64(r, 0);
+    let mask = mem_get64(r, 1);
+    let head = mem_get64(r, 2);
+    let tail = mem_get64(r, 3);
+    let next_h = (head + 1) & mask;
+    if (next_h == tail) { return 0; }
+    mem_set64(b, head, val);
+    mem_set64(r, 2, next_h);
+    return 1;
+}
+
+# Lock-free pop: writes popped value into out_box[0], returns 1 on success, 0 if empty
+fn ring_pop(r, out_box) -> int {
+    let b    = mem_get64(r, 0);
+    let mask = mem_get64(r, 1);
+    let head = mem_get64(r, 2);
+    let tail = mem_get64(r, 3);
+    if (head == tail) { return 0; }
+    mem_set64(out_box, 0, mem_get64(b, tail));
+    mem_set64(r, 3, (tail + 1) & mask);
+    return 1;
+}
+
+fn ring_count(r) -> int {
+    let mask = mem_get64(r, 1);
+    return (mem_get64(r, 2) - mem_get64(r, 3)) & mask;
+}
+
+# Probes Windows kernel32.dll IOCP Async I/O APIs (CreateIoCompletionPort + Post/GetQueued)
+fn iocp_probe_win32() -> int {
+    let hk = ffi_load("kernel32.dll");
+    if (hk == 0) { return 0; }
+    let f1 = ffi_sym(hk, "CreateIoCompletionPort");
+    let f2 = ffi_sym(hk, "PostQueuedCompletionStatus");
+    let f3 = ffi_sym(hk, "GetQueuedCompletionStatus");
+    if (f1 != 0 && f2 != 0 && f3 != 0) { return 1; }
+    return 0;
+}

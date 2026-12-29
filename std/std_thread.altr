@@ -1,0 +1,104 @@
+# ==============================================================================
+# ALTRON v9.0 Module 35: Native Win32 Multi-Threading & Synchronization
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Direct kernel32.dll Win32 Threading + Ryzen 7 8C/16T Logical Core Detection
+# ==============================================================================
+
+fn thread_sys_init(th_st) -> int {
+    mem_set64(th_st, 0, 0);
+    let hk = ffi_load("kernel32.dll");
+    if (hk == 0) { return 0; }
+    mem_set64(th_st, 1, ffi_sym(hk, "CreateThread"));
+    mem_set64(th_st, 2, ffi_sym(hk, "WaitForSingleObject"));
+    mem_set64(th_st, 3, ffi_sym(hk, "WaitForMultipleObjects"));
+    mem_set64(th_st, 4, ffi_sym(hk, "CloseHandle"));
+    mem_set64(th_st, 5, ffi_sym(hk, "GetCurrentThreadId"));
+    mem_set64(th_st, 6, ffi_sym(hk, "Sleep"));
+    mem_set64(th_st, 7, ffi_sym(hk, "GetSystemInfo"));
+    mem_set64(th_st, 8, ffi_sym(hk, "InitializeCriticalSection"));
+    mem_set64(th_st, 9, ffi_sym(hk, "EnterCriticalSection"));
+    mem_set64(th_st, 10, ffi_sym(hk, "LeaveCriticalSection"));
+    mem_set64(th_st, 11, ffi_sym(hk, "DeleteCriticalSection"));
+    if (mem_get64(th_st, 1) == 0 || mem_get64(th_st, 5) == 0) { return 0; }
+    mem_set64(th_st, 0, 1);
+    return 1;
+}
+
+fn thread_cpu_count(th_st) -> int {
+    if (mem_get64(th_st, 0) == 0) { return 1; }
+    let fn_si = mem_get64(th_st, 7);
+    if (fn_si == 0) { return 1; }
+    # SYSTEM_INFO on Win64 is 48 bytes; dwNumberOfProcessors is u32 at offset 32
+    let si = alloc(64);
+    ffi_call1(fn_si, si);
+    let b0 = mem_get8(si, 32);
+    let b1 = mem_get8(si, 33);
+    let b2 = mem_get8(si, 34);
+    let b3 = mem_get8(si, 35);
+    let cores = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+    if (cores <= 0 || cores > 256) { return 1; }
+    return cores;
+}
+
+fn thread_current_id(th_st) -> int {
+    if (mem_get64(th_st, 0) == 0) { return 0; }
+    let fn_id = mem_get64(th_st, 5);
+    if (fn_id == 0) { return 0; }
+    return ffi_call0(fn_id);
+}
+
+fn thread_sleep_ms(th_st, ms: int) -> int {
+    if (mem_get64(th_st, 0) == 0) { return 0; }
+    let fn_sl = mem_get64(th_st, 6);
+    if (fn_sl == 0) { return 0; }
+    ffi_call1(fn_sl, ms);
+    return 1;
+}
+
+fn thread_mutex_create(th_st) -> int {
+    # CRITICAL_SECTION is 40 bytes on Win64; allocate 64 bytes
+    let cs = alloc(64);
+    if (mem_get64(th_st, 0) == 1) {
+        let fn_ics = mem_get64(th_st, 8);
+        if (fn_ics != 0) { ffi_call1(fn_ics, cs); }
+    }
+    return cs;
+}
+
+fn thread_mutex_lock(th_st, cs) -> int {
+    if (mem_get64(th_st, 0) == 0 || cs == 0) { return 0; }
+    let fn_ecs = mem_get64(th_st, 9);
+    if (fn_ecs != 0) { ffi_call1(fn_ecs, cs); return 1; }
+    return 0;
+}
+
+fn thread_mutex_unlock(th_st, cs) -> int {
+    if (mem_get64(th_st, 0) == 0 || cs == 0) { return 0; }
+    let fn_lcs = mem_get64(th_st, 10);
+    if (fn_lcs != 0) { ffi_call1(fn_lcs, cs); return 1; }
+    return 0;
+}
+
+fn thread_mutex_destroy(th_st, cs) -> int {
+    if (mem_get64(th_st, 0) == 0 || cs == 0) { return 0; }
+    let fn_dcs = mem_get64(th_st, 11);
+    if (fn_dcs != 0) { ffi_call1(fn_dcs, cs); return 1; }
+    return 0;
+}
+
+fn thread_spawn(th_st, fn_entry: int, arg_ptr: int) -> int {
+    if (mem_get64(th_st, 0) == 0 || fn_entry == 0) { return 0; }
+    let fn_ct = mem_get64(th_st, 1);
+    if (fn_ct == 0) { return 0; }
+    let tid_box = alloc(16);
+    return ffi_call6(fn_ct, 0, 0, fn_entry, arg_ptr, 0, tid_box);
+}
+
+fn thread_join(th_st, h_thread: int) -> int {
+    if (mem_get64(th_st, 0) == 0 || h_thread == 0) { return 0; }
+    let fn_w = mem_get64(th_st, 2);
+    let fn_c = mem_get64(th_st, 4);
+    if (fn_w != 0) { ffi_call2(fn_w, h_thread, 4294967295); }
+    if (fn_c != 0) { ffi_call1(fn_c, h_thread); }
+    return 1;
+}

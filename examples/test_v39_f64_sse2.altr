@@ -1,0 +1,53 @@
+fn hypot(a: f64, b: f64) -> f64 {
+return f64_sqrt(a * a + b * b);
+}
+
+fn main() {
+let pi = 3.141592653;
+let r = 2.5;
+let area = pi * r * r;
+print_str("AREA="); print_f64(area); print_str("\n");
+
+let mix1 = r * 2 + 1;
+let mix2 = 10 / 4.0;
+print_str("MIX1="); print_f64(mix1);
+print_str(" MIX2="); print_f64(mix2); print_str("\n");
+
+let neg = -3.141592653;
+let neg_var = -r;
+let abs_v = f64_abs(-7.25);
+let sq2 = f64_sqrt(2.0);
+let hyp = hypot(3.0, 4.0);
+print_str("NEG="); print_f64(neg);
+print_str(" NEG_VAR="); print_f64(neg_var);
+print_str(" ABS="); print_f64(abs_v); print_str("\n");
+print_str("SQRT2="); print_f64(sq2);
+print_str(" HYPOT="); print_f64(hyp); print_str("\n");
+
+let tiny = 0.000125;
+let zero = 0.0;
+let i_from_f = to_i64(3.99);
+let f_from_i = to_f64(42);
+print_str("TINY="); print_f64(tiny);
+print_str(" ZERO="); print_f64(zero);
+print_str(" F42="); print_f64(f_from_i);
+print_str(" I3="); print_int(i_from_f);
+
+let c1 = (-5.5 < -2.1);
+let c2 = (-2.1 > -5.5);
+let c3 = (2.5 == 2.5);
+let c4 = (2.5 != 3.0);
+let c5 = (3.14 >= 3);
+let c6 = (2 <= 2.5);
+let c7 = (-1.0 > 0.0);
+let cmp_sum = c1 + c2 + c3 + c4 + c5 + c6 + (1 - c7);
+print_str("CMP_PASS_7="); print_int(cmp_sum);
+
+let acc = 0.0;
+let step = 0.5;
+while (acc < 5.0) {
+acc = acc + step;
+}
+print_str("LOOP_ACC="); print_f64(acc); print_str("\n");
+return 0;
+}

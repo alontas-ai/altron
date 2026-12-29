@@ -1,0 +1,14 @@
+// ALTRON v1.0 Starter #4: Deterministic Flight-Recorder Capsule (ALTRC1)
+// Compile: altrc examples/04_flight_recorder.altr -I std -o recorder.exe
+// Replay:  altrc --replay demo_flight.cap
+import "std_trace.altr";
+
+fn main() {
+    let t = trace::create(16);
+    trace::log(t, 100, 42);
+    trace::log(t, 200, 1337);
+    trace::log(t, 300, 9001);
+    trace::save(t, "demo_flight.cap");
+    print_str("CAPSULE_EVENTS="); print_int(trace::count(t)); print_str("\n");
+    return 0;
+}

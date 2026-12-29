@@ -1,0 +1,190 @@
+# ALTRON-LANG v8.0 Native Standard Library: std_json.altr
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Zero-dependency native JSON builder & parser for ALTRON-LANG APIs and AI payloads
+
+# Index just past the closing quote of the string that opens at p (or jn if unterminated)
+fn _json_skip_str(js, p, jn) {
+    p = p + 1;
+    while (p < jn) {
+        let c = mem_get8(js, p);
+        if (c == 92) { p = p + 2; continue; }
+        if (c == 34) { return p + 1; }
+        p = p + 1;
+    }
+    return jn;
+}
+
+fn _json_skip_ws(js, p, jn) {
+    while (p < jn) {
+        let c = mem_get8(js, p);
+        if (c != 32 && c != 9 && c != 10 && c != 13) { break; }
+        p = p + 1;
+    }
+    return p;
+}
+
+# Offset of the value of the first matching KEY (a string followed by ':'), or -1.
+# String values that happen to equal the key are skipped.
+fn json_find_val(js, key) {
+    let jn = str_len(js);
+    let kn = str_len(key);
+    let i = 0;
+    while (i < jn) {
+        if (mem_get8(js, i) != 34) { i = i + 1; continue; }
+        let after = _json_skip_str(js, i, jn);
+        let colon = _json_skip_ws(js, after, jn);
+        if (colon < jn && mem_get8(js, colon) == 58) {
+            if (after - i - 2 == kn) {
+                let same = 1;
+                for (let k = 0; k < kn; k += 1) {
+                    if (mem_get8(js, i + 1 + k) != mem_get8(key, k)) { same = 0; break; }
+                }
+                if (same == 1) { return _json_skip_ws(js, colon + 1, jn); }
+            }
+        }
+        i = after;
+    }
+    return -1;
+}
+
+fn json_get_int(js, key) {
+    let p = json_find_val(js, key);
+    if (p < 0) { return -1; }
+    let jn = str_len(js);
+    let neg = 0;
+    if (p < jn && mem_get8(js, p) == 45) { neg = 1; p = p + 1; }
+    let acc = 0;
+    while (p < jn) {
+        let c = mem_get8(js, p);
+        if (c < 48 || c > 57) { break; }
+        acc = acc * 10 + (c - 48);
+        p = p + 1;
+    }
+    if (neg == 1) { return 0 - acc; }
+    return acc;
+}
+
+fn _json_hex4(js, p, jn) {
+    if (p + 4 > jn) { return -1; }
+    let v = 0;
+    for (let i = 0; i < 4; i += 1) {
+        let c = mem_get8(js, p + i);
+        let d = -1;
+        if (c >= 48 && c <= 57) { d = c - 48; }
+        if (c >= 97 && c <= 102) { d = c - 87; }
+        if (c >= 65 && c <= 70) { d = c - 55; }
+        if (d < 0) { return -1; }
+        v = v * 16 + d;
+    }
+    return v;
+}
+
+# Writes code point cp as UTF-8 at out[w]; returns bytes written, or 0 if it does not fit
+fn _json_put_utf8(out, w, max_len, cp) {
+    if (cp < 128) {
+        if (w + 1 >= max_len) { return 0; }
+        mem_set8(out, w, cp);
+        return 1;
+    }
+    if (cp < 2048) {
+        if (w + 2 >= max_len) { return 0; }
+        mem_set8(out, w, 192 | (cp >> 6));
+        mem_set8(out, w + 1, 128 | (cp & 63));
+        return 2;
+    }
+    if (cp < 65536) {
+        if (w + 3 >= max_len) { return 0; }
+        mem_set8(out, w, 224 | (cp >> 12));
+        mem_set8(out, w + 1, 128 | ((cp >> 6) & 63));
+        mem_set8(out, w + 2, 128 | (cp & 63));
+        return 3;
+    }
+    if (w + 4 >= max_len) { return 0; }
+    mem_set8(out, w, 240 | (cp >> 18));
+    mem_set8(out, w + 1, 128 | ((cp >> 12) & 63));
+    mem_set8(out, w + 2, 128 | ((cp >> 6) & 63));
+    mem_set8(out, w + 3, 128 | (cp & 63));
+    return 4;
+}
+
+# Copies the string value into out_buf with JSON escapes decoded; returns its length
+fn json_get_str(js, key, out_buf, max_len) {
+    if (max_len <= 0) { return 0; }
+    mem_set8(out_buf, 0, 0);
+    let p = json_find_val(js, key);
+    if (p < 0) { return 0; }
+    if (mem_get8(js, p) != 34) { return 0; }
+    p = p + 1;
+    let jn = str_len(js);
+    let w = 0;
+    while (p < jn && w < max_len - 1) {
+        let c = mem_get8(js, p);
+        if (c == 34) { break; }
+        p = p + 1;
+        if (c == 92 && p < jn) {
+            c = mem_get8(js, p);
+            p = p + 1;
+            if (c == 110) { c = 10; }
+            else if (c == 116) { c = 9; }
+            else if (c == 114) { c = 13; }
+            else if (c == 98) { c = 8; }
+            else if (c == 102) { c = 12; }
+            else if (c == 117) {
+                let cp = _json_hex4(js, p, jn);
+                if (cp < 0) { break; }
+                p = p + 4;
+                if (cp >= 55296 && cp < 56320 && p + 6 <= jn) {
+                    if (mem_get8(js, p) == 92 && mem_get8(js, p + 1) == 117) {
+                        let lo = _json_hex4(js, p + 2, jn);
+                        if (lo >= 56320 && lo < 57344) {
+                            cp = 65536 + ((cp - 55296) << 10) + (lo - 56320);
+                            p = p + 6;
+                        }
+                    }
+                }
+                let used = _json_put_utf8(out_buf, w, max_len, cp);
+                if (used == 0) { break; }
+                w = w + used;
+                continue;
+            }
+        }
+        mem_set8(out_buf, w, c);
+        w = w + 1;
+    }
+    mem_set8(out_buf, w, 0);
+    return w;
+}
+
+# Appends s as a quoted, escaped JSON string; returns the new write offset
+fn _json_put_str(out, w, s) {
+    mem_set8(out, w, 34); w = w + 1;
+    let n = str_len(s);
+    for (let i = 0; i < n; i += 1) {
+        let c = mem_get8(s, i) & 255;
+        if (c == 34 || c == 92) {
+            mem_set8(out, w, 92); mem_set8(out, w + 1, c); w = w + 2;
+        } else if (c < 32) {
+            mem_set8(out, w, 92); mem_set8(out, w + 1, 117);
+            mem_set8(out, w + 2, 48); mem_set8(out, w + 3, 48);
+            mem_set8(out, w + 4, 48 + (c >> 4));
+            let lo = c & 15;
+            if (lo < 10) { mem_set8(out, w + 5, 48 + lo); } else { mem_set8(out, w + 5, 87 + lo); }
+            w = w + 6;
+        } else {
+            mem_set8(out, w, c); w = w + 1;
+        }
+    }
+    mem_set8(out, w, 34);
+    return w + 1;
+}
+
+# {"k":"v"} with escaping. Worst case out_buf size: 6 * (len(k) + len(v)) + 8 bytes
+fn json_build_kv(out_buf, k, v) {
+    mem_set8(out_buf, 0, 123);
+    let w = _json_put_str(out_buf, 1, k);
+    mem_set8(out_buf, w, 58);
+    w = _json_put_str(out_buf, w + 1, v);
+    mem_set8(out_buf, w, 125);
+    mem_set8(out_buf, w + 1, 0);
+    return w + 1;
+}

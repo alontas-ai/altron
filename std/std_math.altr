@@ -1,0 +1,187 @@
+
+namespace math {
+  // Must stay above its callers: negating a call to a later f64 function gives a wrong value
+  fn _inf() -> f64 {
+    let z = 0.0;
+    return 1.0 / z;
+  }
+
+  fn pi() -> f64 {
+    return 3.141592653 + (589793238.0 / 1000000000.0) / 1000000000.0;
+  }
+
+  fn tau() -> f64 {
+    return pi() * 2.0;
+  }
+
+  fn e() -> f64 {
+    return 2.718281828 + (459045235.0 / 1000000000.0) / 1000000000.0;
+  }
+
+  fn ln2() -> f64 {
+    return 0.693147180 + (559945309.0 / 1000000000.0) / 1000000000.0;
+  }
+
+  fn deg2rad(d: f64) -> f64 {
+    return d * pi() / 180.0;
+  }
+
+  fn rad2deg(r: f64) -> f64 {
+    return r * 180.0 / pi();
+  }
+
+  // |x| >= 2^62 has no fractional part and would overflow to_i64
+  fn _is_big(x: f64) -> int {
+    // Built by multiplying: the compiler mis-parses literals above about 9.2e12
+    let lim = 2147483648.0 * 2147483648.0;
+    if (x >= lim) { return 1; }
+    if (x <= -lim) { return 1; }
+    return 0;
+  }
+
+  fn floor(x: f64) -> f64 {
+    if (_is_big(x)) { return x; }
+    let i = to_i64(x);
+    let fi = to_f64(i);
+    if (x < fi) { return fi - 1.0; }
+    return fi;
+  }
+
+  fn ceil(x: f64) -> f64 {
+    if (_is_big(x)) { return x; }
+    let i = to_i64(x);
+    let fi = to_f64(i);
+    if (x > fi) { return fi + 1.0; }
+    return fi;
+  }
+
+  fn round(x: f64) -> f64 {
+    if (x >= 0.0) { return floor(x + 0.5); }
+    return ceil(x - 0.5);
+  }
+
+  fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
+    if (x < lo) { return lo; }
+    if (x > hi) { return hi; }
+    return x;
+  }
+
+  fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    return a + (b - a) * t;
+  }
+
+  fn sin(x: f64) -> f64 {
+    let p = pi();
+    let t = p * 2.0;
+    let k = floor((x + p) / t);
+    let r = x - k * t;
+    let hp = p * 0.5;
+    if (r > hp) { r = p - r; }
+    else if (r < -hp) { r = -p - r; }
+    let r2 = r * r;
+    let term = r;
+    let sum = r;
+    let n = 1;
+    while (n <= 8) {
+      let d1 = to_f64(2 * n);
+      let d2 = to_f64(2 * n + 1);
+      term = -term * r2 / (d1 * d2);
+      sum = sum + term;
+      n += 1;
+    }
+    return sum;
+  }
+
+  fn cos(x: f64) -> f64 {
+    return sin(x + pi() * 0.5);
+  }
+
+  fn tan(x: f64) -> f64 {
+    return sin(x) / cos(x);
+  }
+
+  fn exp(x: f64) -> f64 {
+    if (x > 709.782712893) { return _inf(); }
+    if (x < -745.133219101) { return 0.0; }
+    let l2 = ln2();
+    let kf = round(x / l2);
+    let k = to_i64(kf);
+    let r = x - kf * l2;
+    let term = 1.0;
+    let sum = 1.0;
+    let n = 1;
+    while (n <= 14) {
+      term = term * r / to_f64(n);
+      sum = sum + term;
+      n += 1;
+    }
+    if (k > 0) {
+      let i = 0;
+      while (i < k) { sum = sum * 2.0; i += 1; }
+    } else if (k < 0) {
+      let i = 0;
+      let nk = 0 - k;
+      while (i < nk) { sum = sum * 0.5; i += 1; }
+    }
+    return sum;
+  }
+
+  // ln(0) = -inf; ln(negative) is a domain error and returns 0.0
+  fn ln(x: f64) -> f64 {
+    if (x == 0.0) { return -_inf(); }
+    if (x < 0.0) { return 0.0; }
+    if (x == x * 0.5) { return x; } // +inf (the halving loop below would never end)
+    let v = x;
+    let k = 0;
+    while (v >= 1.414213562) {
+      v = v * 0.5;
+      k += 1;
+    }
+    while (v < 0.707106781) {
+      v = v * 2.0;
+      k -= 1;
+    }
+    let u = (v - 1.0) / (v + 1.0);
+    let u2 = u * u;
+    let p = u;
+    let sum = u;
+    let d = 3;
+    while (d <= 15) {
+      p = p * u2;
+      sum = sum + p / to_f64(d);
+      d += 2;
+    }
+    return 2.0 * sum + to_f64(k) * ln2();
+  }
+
+  // Whole exponents use repeated squaring (exact for small results, any sign of a).
+  // A negative base with a fractional exponent is a domain error and returns 0.0
+  fn pow(a: f64, b: f64) -> f64 {
+    if (b == 0.0) { return 1.0; }
+    if (a == 0.0) {
+      if (b < 0.0) { return _inf(); }
+      return 0.0;
+    }
+    if (floor(b) == b && f64_abs(b) <= 1024.0) {
+      let n = to_i64(f64_abs(b));
+      let base = a;
+      let acc = 1.0;
+      while (n > 0) {
+        if ((n & 1) != 0) { acc = acc * base; }
+        n = n >> 1;
+        if (n > 0) { base = base * base; }
+      }
+      if (b < 0.0) { return 1.0 / acc; }
+      return acc;
+    }
+    if (a < 0.0) {
+      if (floor(b) != b) { return 0.0; }
+      let res = exp(b * ln(f64_abs(a)));
+      if (_is_big(b) == 0) {
+        if ((to_i64(b) & 1) != 0) { return -res; }
+      }
+      return res;
+    }
+    return exp(b * ln(a));
+  }
+}

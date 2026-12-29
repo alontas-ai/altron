@@ -1,0 +1,147 @@
+{
+  "ALTRON Main Entry": {
+    "prefix": "main",
+    "body": [
+      "fn main() {",
+      "  $0",
+      "  return 0;",
+      "}"
+    ],
+    "description": "Create ALTRON main() entry point"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:a}) {",
+      "  $0",
+      "  return 0;",
+      "}"
+    ],
+    "description": "Define an ALTRON function"
+  },
+  "Typed f64 Function": {
+    "prefix": "fnf",
+    "body": [
+      "fn ${1:calc}(${2:x}: f64) -> f64 {",
+      "  return ${0:x};",
+      "}"
+    ],
+    "description": "Define a native SSE2 f64 function"
+  },
+  "Namespace Block": {
+    "prefix": "ns",
+    "body": [
+      "namespace ${1:mod_name} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Create a collision-free namespace block"
+  },
+  "Struct Definition": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} { ${2:x}, ${3:y} }"
+    ],
+    "description": "Define a scoped ALTRON struct"
+  },
+  "Aliased Import": {
+    "prefix": "imp",
+    "body": [
+      "import \"${1:module.altr}\" as ${2:alias};"
+    ],
+    "description": "Collision-free aliased module import"
+  },
+  "Linux ELF64 Template": {
+    "prefix": "linux",
+    "body": [
+      "#@target_linux",
+      "fn main() {",
+      "  linux_syscall3(1, 1, \"${1:Hello from Linux ELF64!\\n}\", ${2:24});",
+      "  linux_syscall1(60, 0);",
+      "  return 0;",
+      "}"
+    ],
+    "description": "0%-libc static Linux x86-64 ELF64 template"
+  },
+  "Print f64": {
+    "prefix": "pf",
+    "body": [
+      "print_str(\"${1:VAL}=\"); print_f64(${2:val}); print_str(\"\\n\");"
+    ],
+    "description": "Print labeled f64 value"
+  },
+  "For Loop": {
+    "prefix": "for",
+    "body": [
+      "for (let ${1:i} = 0; ${1:i} < ${2:10}; ${1:i} += 1) {",
+      "  $0",
+      "}"
+    ],
+    "description": "Standard ALTRON for loop"
+  },
+  "Burn Function (Self-Erasing)": {
+    "prefix": "burnfn",
+    "body": [
+      "burn fn ${1:unlock_secret}(${2:key}) {",
+      "    let ${3:secret} = ${4:key ^ 23130};",
+      "    return ${3:secret};",
+      "}"
+    ],
+    "description": "One-shot self-erasing function (wipes stack to 0x00 and RAM code to 0xCC on return; re-entry exits 78)"
+  },
+  "Capability Contract (Zero-Trust Seal)": {
+    "prefix": "cap",
+    "body": [
+      "cap [${1:no_net, no_fs, no_exec}];"
+    ],
+    "description": "Compile-time capability lock + 128-bit ALCAP1 PE64 seal verifiable via altrc --audit"
+  },
+  "Transactional Arena Block (O(1) Rollback)": {
+    "prefix": "transact",
+    "body": [
+      "transact (${1:arena}) {",
+      "    let ${2:tmp} = arena::alloc_bytes(${1:arena}, ${3:256});",
+      "    if (${4:failed}) { abort; }",
+      "} on_abort {",
+      "    ${5:// O(1) rollback + zero-wipe already complete}",
+      "}"
+    ],
+    "description": "O(1) arena memory rollback + zero-wipe on abort"
+  },
+  "Constant-Time Function": {
+    "prefix": "ctfn",
+    "body": [
+      "ct fn ${1:verify}(a, b) {",
+      "    secret let k = ${2:a};",
+      "    return ct_select(k == b, 1, 0);",
+      "}"
+    ],
+    "description": "Compiler-enforced constant-time function with secret let + ct_select"
+  },
+  "RDTSC Budget Function": {
+    "prefix": "budgetfn",
+    "body": [
+      "budget(cycles=${1:50000}) fn ${2:step}(n) {",
+      "    ${3:return n;}",
+      "}"
+    ],
+    "description": "Hardware x86-64 RDTSC cycle-budget locked function (ExitCode=80 on overrun)"
+  },
+  "Resilient Function": {
+    "prefix": "resilientfn",
+    "body": [
+      "resilient fn ${1:safe_div}(a, b) {",
+      "    return a / b;",
+      "}"
+    ],
+    "description": "Self-healing function catching div-by-zero and null derefs (-999999)"
+  },
+  "Embed Model": {
+    "prefix": "embedmodel",
+    "body": [
+      "cap [no_net, no_fs, no_exec];",
+      "embed_model \"${1:model.l158}\" as ${2:brain};"
+    ],
+    "description": "Embed offline AI model bytes with zero-exfiltration ALCAP1 seal"
+  }
+}

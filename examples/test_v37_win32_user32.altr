@@ -1,0 +1,25 @@
+import "std_win32_clip.altr";
+import "std_win32_gui.altr";
+
+let raw = "ALTRON v37.0 Win32 Clip OK!";
+let raw_len = 27;
+let u16 = alloc(128);
+let back = alloc(128);
+let u16_bytes = clip_utf8_to_utf16(raw, raw_len, u16, 128);
+let back_len = clip_utf16_to_utf8(u16, back, 128);
+
+print_str("U16_BYTES="); print_int(u16_bytes); print_str("\n");
+print_str("BACK_LEN="); print_int(back_len); print_str("\n");
+print_str("BACK_STR="); print_str(back); print_str("\n");
+
+let ok = 1;
+if (u16_bytes != 56 || back_len != raw_len) { ok = 0; }
+for (let i = 0; i < raw_len; i += 1) {
+    if (mem_get8(raw, i) != mem_get8(back, i)) { ok = 0; }
+}
+if (ok == 1) {
+    print_str("[TEST 3 PASS] std_win32_clip + std_win32_gui compiled & UTF-16 roundtrip verified!\n");
+} else {
+    print_str("[TEST 3 FAIL]\n");
+    exit_proc(1);
+}

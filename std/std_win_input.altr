@@ -1,0 +1,48 @@
+# ==============================================================================
+# ALTRON v15.1 Module 61: Native Win32 Live Input & Human-Priority Kill-Switch
+# Real-time mouse/keyboard actuator with instant human override (Esc / mouse move)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# Checks if user pressed ESC key (VK_ESCAPE=27) via user32.dll GetAsyncKeyState
+fn wact_is_esc_pressed() -> int {
+    let h = ffi_load("user32.dll");
+    if (h == 0) { return 0; }
+    let fn_key = ffi_sym(h, "GetAsyncKeyState");
+    if (fn_key == 0) { return 0; }
+    let st = ffi_call1(fn_key, 27);
+    if ((st & 32768) != 0) { return 1; }
+    return 0;
+}
+
+# Pure math check: returns 1 if human moved mouse away from agent's last position (> tolerance px)
+fn wact_human_took_over(agent_x: int, agent_y: int, actual_x: int, actual_y: int, tol: int) -> int {
+    let dx = actual_x - agent_x;
+    if (dx < 0) { dx = 0 - dx; }
+    let dy = actual_y - agent_y;
+    if (dy < 0) { dy = 0 - dy; }
+    if (dx > tol || dy > tol) { return 1; }
+    return 0;
+}
+
+# Safely moves Windows cursor via user32.dll SetCursorPos ONLY when kill-switch & risk are clear
+fn wact_safe_move_cursor(x: int, y: int, risk_level: int, human_override: int) -> int {
+    if (risk_level != 0 || human_override != 0) { return 0; }
+    if (wact_is_esc_pressed() == 1) { return 0; }
+    let h = ffi_load("user32.dll");
+    if (h == 0) { return 0; }
+    let fn_mv = ffi_sym(h, "SetCursorPos");
+    if (fn_mv == 0) { return 0; }
+    return ffi_call2(fn_mv, x, y);
+}
+
+# Probes live Win32 input control readiness on Windows 11
+fn wact_probe_input_api() -> int {
+    let h = ffi_load("user32.dll");
+    if (h == 0) { return 0; }
+    let f1 = ffi_sym(h, "SetCursorPos");
+    let f2 = ffi_sym(h, "GetAsyncKeyState");
+    let f3 = ffi_sym(h, "SendInput");
+    if (f1 != 0 && f2 != 0 && f3 != 0) { return 1; }
+    return 0;
+}

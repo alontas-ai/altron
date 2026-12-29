@@ -1,0 +1,9 @@
+// Single-line comment inside imported library!
+/* Multi-line block comment
+   spanning two lines! */
+namespace greet {
+  fn magic(x: f64) -> f64 {
+    // inline comment
+    return x * 2.5 + 1.0; /* trailing block comment */
+  }
+}

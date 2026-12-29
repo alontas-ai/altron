@@ -1,0 +1,72 @@
+# ==============================================================================
+# std_dml_gpu.altr - 100% Pure ALTRON DirectX 12 + DirectML GPU Device Bridge
+# Zero C/C++ | Zero Python | Zero External Wrappers (Direct Win64 COM FFI)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+fn dml_set_guid_d3d12(buf) {
+    # IID_ID3D12Device = {189819f1-1db6-4b57-be54-1821339b85f7}
+    mem_set8(buf, 0,  241); mem_set8(buf, 1,  25);  mem_set8(buf, 2,  152); mem_set8(buf, 3,  24);
+    mem_set8(buf, 4,  182); mem_set8(buf, 5,  29);  mem_set8(buf, 6,  87);  mem_set8(buf, 7,  75);
+    mem_set8(buf, 8,  190); mem_set8(buf, 9,  84);  mem_set8(buf, 10, 24);  mem_set8(buf, 11, 33);
+    mem_set8(buf, 12, 51);  mem_set8(buf, 13, 155); mem_set8(buf, 14, 133); mem_set8(buf, 15, 247);
+    return 0;
+}
+
+fn dml_set_guid_dml(buf) {
+    # IID_IDMLDevice = {6dbd6437-96fd-423f-a98c-ae5e7c2a573f}
+    mem_set8(buf, 0,  55);  mem_set8(buf, 1,  100); mem_set8(buf, 2,  189); mem_set8(buf, 3,  109);
+    mem_set8(buf, 4,  253); mem_set8(buf, 5,  150); mem_set8(buf, 6,  63);  mem_set8(buf, 7,  66);
+    mem_set8(buf, 8,  169); mem_set8(buf, 9,  140); mem_set8(buf, 10, 174); mem_set8(buf, 11, 94);
+    mem_set8(buf, 12, 124); mem_set8(buf, 13, 42);  mem_set8(buf, 14, 87);  mem_set8(buf, 15, 63);
+    return 0;
+}
+
+fn dml_com_release(obj) {
+    if (obj == 0) { return 0; }
+    let vtbl = mem_get64(obj, 0);
+    if (vtbl == 0) { return 0; }
+    let rel_fn = mem_get64(vtbl, 2);
+    if (rel_fn != 0) { ffi_call1(rel_fn, obj); }
+    return 0;
+}
+
+# Probes live Windows 11 GPU hardware via direct D3D12CreateDevice + DMLCreateDevice COM FFI.
+# Returns: 0 = CPU-Only, 1 = DX12 Device LIVE, 2 = DX12 + DirectML GPU Device LIVE
+fn dml_probe_gpu_device() -> int {
+    let h_d3d = ffi_load("d3d12.dll");
+    if (h_d3d == 0) { return 0; }
+    let fn_d3d = ffi_sym(h_d3d, "D3D12CreateDevice");
+    if (fn_d3d == 0) { return 0; }
+
+    let scratch = alloc(64);
+    let iid_d3d = scratch;
+    let iid_dml = scratch + 16;
+    let out_d3d = scratch + 32;
+    let out_dml = scratch + 48;
+    mem_set64(out_d3d, 0, 0);
+    mem_set64(out_dml, 0, 0);
+    dml_set_guid_d3d12(iid_d3d);
+    dml_set_guid_dml(iid_dml);
+
+    # D3D_FEATURE_LEVEL_11_0 = 0xb000 = 45056
+    ffi_call4(fn_d3d, 0, 45056, iid_d3d, out_d3d);
+    let p_d3d = mem_get64(out_d3d, 0);
+    if (p_d3d == 0) { return 0; }
+
+    let level = 1;
+    let h_dml = ffi_load("DirectML.dll");
+    if (h_dml != 0) {
+        let fn_dml = ffi_sym(h_dml, "DMLCreateDevice");
+        if (fn_dml != 0) {
+            ffi_call4(fn_dml, p_d3d, 0, iid_dml, out_dml);
+            let p_dml = mem_get64(out_dml, 0);
+            if (p_dml != 0) {
+                level = 2;
+                dml_com_release(p_dml);
+            }
+        }
+    }
+    dml_com_release(p_d3d);
+    return level;
+}

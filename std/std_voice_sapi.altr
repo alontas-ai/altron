@@ -1,0 +1,91 @@
+# ==============================================================================
+# ALTRON v15.0 Module 58: Offline Voice-Cue & Zero-Install Media Dispatcher
+# Solves Market Gap 5: 5-app fragmented local multimodal stack
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_heap.altr";
+
+fn _vsapi_u16(buf, off: int, v: int) {
+    mem_set8(buf, off + 0, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+}
+
+fn _vsapi_u32(buf, off: int, v: int) {
+    mem_set8(buf, off + 0, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+    mem_set8(buf, off + 2, (v >> 16) & 255);
+    mem_set8(buf, off + 3, (v >> 24) & 255);
+}
+
+# Synthesizes a clean multi-tone 16-bit PCM RIFF/WAVE voice/status cue offline (0% FFmpeg)
+fn vsapi_write_cue_wav(os_heap, path, freq1: int, freq2: int, dur_ms: int) -> int {
+    let sr = 22050;
+    let total_samples = (sr * dur_ms) / 1000;
+    if (total_samples < 220) { total_samples = 220; }
+    if (total_samples > 66150) { total_samples = 66150; }
+    let data_bytes = total_samples * 2;
+    let buf = heap_alloc(os_heap, data_bytes + 64);
+    if (buf == 0) { return 0; }
+
+    # RIFF/WAVE header (44 bytes)
+    mem_copy(buf, "RIFF", 4);
+    _vsapi_u32(buf, 4, 36 + data_bytes);
+    mem_copy(buf + 8, "WAVEfmt ", 8);
+    _vsapi_u32(buf, 16, 16);
+    _vsapi_u16(buf, 20, 1);
+    _vsapi_u16(buf, 22, 1);
+    _vsapi_u32(buf, 24, sr);
+    _vsapi_u32(buf, 28, sr * 2);
+    _vsapi_u16(buf, 32, 2);
+    _vsapi_u16(buf, 34, 16);
+    mem_copy(buf + 36, "data", 4);
+    _vsapi_u32(buf, 40, data_bytes);
+
+    # Dual-tone softened pulse envelope (pure integer, zero float/FFmpeg)
+    let half = total_samples / 2;
+    let p1 = sr / freq1;
+    let p2 = sr / freq2;
+    if (p1 < 4) { p1 = 4; }
+    if (p2 < 4) { p2 = 4; }
+    for (let i = 0; i < total_samples; i += 1) {
+        let period = p1;
+        if (i >= half) { period = p2; }
+        let ph = i % period;
+        let sample = 6000;
+        if (ph >= period / 2) { sample = -6000; }
+        if (i > total_samples - 400) {
+            sample = (sample * (total_samples - i)) / 400;
+        }
+        _vsapi_u16(buf, 44 + i * 2, sample & 65535);
+    }
+    file_write(path, buf, 44 + data_bytes);
+    return 44 + data_bytes;
+}
+
+# Plays WAV via Windows winmm.dll PlaySoundA (graceful 0 fallback in headless sandbox)
+fn vsapi_play_wav_win(path) -> int {
+    let h = ffi_load("winmm.dll");
+    if (h == 0) { return 0; }
+    let fn_ps = ffi_sym(h, "PlaySoundA");
+    if (fn_ps == 0) { return 0; }
+    return ffi_call3(fn_ps, path, 0, 131072);
+}
+
+# Verifies RIFF/WAVE header bytes offline
+fn vsapi_verify_wav_header(os_heap, path) -> int {
+    let hdr = heap_alloc(os_heap, 64);
+    if (hdr == 0) { return 0; }
+    let n = file_read(path, hdr, 44);
+    if (n < 44) { return 0; }
+    let is_riff = 0;
+    if ((mem_get8(hdr, 0) & 255) == 82 && (mem_get8(hdr, 1) & 255) == 73 && (mem_get8(hdr, 2) & 255) == 70 && (mem_get8(hdr, 3) & 255) == 70) {
+        is_riff = 1;
+    }
+    let is_wave = 0;
+    if ((mem_get8(hdr, 8) & 255) == 87 && (mem_get8(hdr, 9) & 255) == 65 && (mem_get8(hdr, 10) & 255) == 86 && (mem_get8(hdr, 11) & 255) == 69) {
+        is_wave = 1;
+    }
+    if (is_riff == 1 && is_wave == 1) { return 1; }
+    return 0;
+}

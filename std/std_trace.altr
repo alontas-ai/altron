@@ -1,0 +1,52 @@
+// ALTRON Standard Library — std_trace.altr (Module 99)
+// Deterministic Flight-Recorder Binary Trace Capsule (ALTRC1 format, 0% libc)
+// Replay any saved .cap file via: altrc --replay <file.cap>
+
+namespace trace {
+  // Layout:
+  //   Header (16 B): [0..5]="ALTRC1", [6..7]=0, qword[1]=event_count
+  //   Events (24 B each): qword[2 + i*3 + 0]=seq, +1=tag, +2=val
+  // Handle (24 B): [0]=buf_ptr, [1]=max_events, [2]=count
+  fn create(max_events) {
+    let h = alloc(24);
+    let sz = 16 + max_events * 24;
+    let buf = alloc(sz);
+    mem_set8(buf, 0, 65);
+    mem_set8(buf, 1, 76);
+    mem_set8(buf, 2, 84);
+    mem_set8(buf, 3, 82);
+    mem_set8(buf, 4, 67);
+    mem_set8(buf, 5, 49);
+    mem_set8(buf, 6, 0);
+    mem_set8(buf, 7, 0);
+    mem_set64(buf, 1, 0);
+    mem_set64(h, 0, buf);
+    mem_set64(h, 1, max_events);
+    mem_set64(h, 2, 0);
+    return h;
+  }
+
+  fn log(h, tag, val) {
+    let buf = mem_get64(h, 0);
+    let cap = mem_get64(h, 1);
+    let cnt = mem_get64(h, 2);
+    if (cnt >= cap) { return 0; }
+    let base_q = 2 + cnt * 3;
+    mem_set64(buf, base_q, cnt + 1);
+    mem_set64(buf, base_q + 1, tag);
+    mem_set64(buf, base_q + 2, val);
+    let ncnt = cnt + 1;
+    mem_set64(h, 2, ncnt);
+    mem_set64(buf, 1, ncnt);
+    return ncnt;
+  }
+
+  fn count(h) { return mem_get64(h, 2); }
+
+  fn save(h, path) {
+    let buf = mem_get64(h, 0);
+    let cnt = mem_get64(h, 2);
+    let sz = 16 + cnt * 24;
+    return file_write(path, buf, sz);
+  }
+}

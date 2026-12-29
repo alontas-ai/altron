@@ -1,0 +1,50 @@
+# ============================================================================
+# ALTRON-LANG v8.0 STANDARD LIBRARY: std_region.altr (Module 33)
+# Scoped Turn-Arena Lifetime Manager for 24/7 Zero-Fragmentation Daemon Uptime
+# Supports O(1) mark/rewind per AI turn, peak tracking & bounds protection.
+# 100% Pure ALTRON v8.0 | 0% Python | 0% C/C++ | 0% External Libs
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ============================================================================
+
+# Region header layout (40 bytes = 5 x i64):
+#   [0] base_ptr | [1] cap_bytes | [2] used_bytes | [3] peak_bytes | [4] turns_rewound
+
+fn region_create(cap_bytes: int) -> int {
+    let hdr = alloc(40);
+    let mem = alloc(cap_bytes);
+    mem_set64(hdr, 0, mem);
+    mem_set64(hdr, 1, cap_bytes);
+    mem_set64(hdr, 2, 0);
+    mem_set64(hdr, 3, 0);
+    mem_set64(hdr, 4, 0);
+    return hdr;
+}
+
+fn region_alloc(reg, nbytes: int) -> int {
+    let aligned = ((nbytes + 7) / 8) * 8;
+    let cap  = mem_get64(reg, 1);
+    let used = mem_get64(reg, 2);
+    if ((used + aligned) > cap) { return 0; }
+    let ptr = mem_get64(reg, 0) + used;
+    let nu  = used + aligned;
+    mem_set64(reg, 2, nu);
+    if (nu > mem_get64(reg, 3)) { mem_set64(reg, 3, nu); }
+    return ptr;
+}
+
+fn region_mark(reg) -> int {
+    return mem_get64(reg, 2);
+}
+
+# O(1) deterministic per-turn memory reclaim (zero fragmentation, zero GC pause!)
+fn region_rewind(reg, mark: int) -> int {
+    let used = mem_get64(reg, 2);
+    if ((mark < 0) || (mark > used)) { return 0; }
+    mem_set64(reg, 2, mark);
+    mem_set64(reg, 4, mem_get64(reg, 4) + 1);
+    return used - mark;
+}
+
+fn region_used(reg) -> int { return mem_get64(reg, 2); }
+fn region_peak(reg) -> int { return mem_get64(reg, 3); }
+fn region_turns(reg) -> int { return mem_get64(reg, 4); }

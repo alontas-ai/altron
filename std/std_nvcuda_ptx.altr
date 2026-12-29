@@ -1,0 +1,194 @@
+# ==============================================================================
+# ALTRON v18.0 Module 80: Direct nvcuda.dll Driver API + PTX JIT Runtime
+# Resolves all 11 Win64 CUDA Driver APIs dynamically (0% CUDA Toolkit / 0% nvcc)
+# Uses cuModuleLoadDataEx + ffi_call11_arr for 11-arg cuLaunchKernel Win64 ABI
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# NvCudaCtx struct (24 qwords = 192 bytes):
+#  [0]=ready        [1]=h_cu          [2]=cuInit           [3]=cuDeviceGet
+#  [4]=cuCtxCreate  [5]=cuModLoadEx   [6]=cuModGetFn       [7]=cuMemAlloc
+#  [8]=cuMemFree    [9]=cuHtoD       [10]=cuDtoH          [11]=cuLaunchKernel
+# [12]=cuCtxSync   [13]=dev_ordinal  [14]=cu_ctx          [15]=cu_mod
+# [16]=fn_qpc      [17]=fn_qpf       [18]=qpf_hz          [19]=scratch_box(256B)
+# [20]=launch_arr(96B) [21]=vals_buf(128B) [22]=ptrs_buf(128B) [23]=last_err
+
+fn nv_set_u32(buf: int, off: int, v: int) {
+    mem_set8(buf, off, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+    mem_set8(buf, off + 2, (v >> 16) & 255);
+    mem_set8(buf, off + 3, (v >> 24) & 255);
+}
+
+fn nv_init() -> int {
+    let ctx = alloc(256);
+    for (let i = 0; i < 24; i += 1) { mem_set64(ctx, i, 0); }
+    mem_set64(ctx, 19, alloc(256));
+    mem_set64(ctx, 20, alloc(128));
+    mem_set64(ctx, 21, alloc(128));
+    mem_set64(ctx, 22, alloc(128));
+
+    # Optional Win32 high-res timer (QueryPerformanceCounter / Frequency)
+    let hk = ffi_load("kernel32.dll");
+    if (hk != 0) {
+        let fqpc = ffi_sym(hk, "QueryPerformanceCounter");
+        let fqpf = ffi_sym(hk, "QueryPerformanceFrequency");
+        mem_set64(ctx, 16, fqpc);
+        mem_set64(ctx, 17, fqpf);
+        if (fqpf != 0) {
+            let hz_box = mem_get64(ctx, 19);
+            mem_set64(hz_box, 0, 0);
+            ffi_call1(fqpf, hz_box);
+            mem_set64(ctx, 18, mem_get64(hz_box, 0));
+        }
+    }
+
+    let h_cu = ffi_load("nvcuda.dll");
+    if (h_cu == 0) { return ctx; }
+    mem_set64(ctx, 1, h_cu);
+
+    let f_init  = ffi_sym(h_cu, "cuInit");
+    let f_dget  = ffi_sym(h_cu, "cuDeviceGet");
+    let f_cctx  = ffi_sym(h_cu, "cuCtxCreate_v2");
+    let f_mload = ffi_sym(h_cu, "cuModuleLoadDataEx");
+    let f_mfn   = ffi_sym(h_cu, "cuModuleGetFunction");
+    let f_alloc = ffi_sym(h_cu, "cuMemAlloc_v2");
+    let f_free  = ffi_sym(h_cu, "cuMemFree_v2");
+    let f_htod  = ffi_sym(h_cu, "cuMemcpyHtoD_v2");
+    let f_dtoh  = ffi_sym(h_cu, "cuMemcpyDtoH_v2");
+    let f_lnch  = ffi_sym(h_cu, "cuLaunchKernel");
+    let f_sync  = ffi_sym(h_cu, "cuCtxSynchronize");
+
+    mem_set64(ctx, 2, f_init);
+    mem_set64(ctx, 3, f_dget);
+    mem_set64(ctx, 4, f_cctx);
+    mem_set64(ctx, 5, f_mload);
+    mem_set64(ctx, 6, f_mfn);
+    mem_set64(ctx, 7, f_alloc);
+    mem_set64(ctx, 8, f_free);
+    mem_set64(ctx, 9, f_htod);
+    mem_set64(ctx, 10, f_dtoh);
+    mem_set64(ctx, 11, f_lnch);
+    mem_set64(ctx, 12, f_sync);
+
+    if (f_init == 0 || f_dget == 0 || f_cctx == 0 || f_mload == 0 || f_mfn == 0 || f_alloc == 0 || f_free == 0 || f_htod == 0 || f_dtoh == 0 || f_lnch == 0 || f_sync == 0) {
+        return ctx;
+    }
+
+    let r0 = ffi_call1(f_init, 0);
+    if (r0 != 0) { mem_set64(ctx, 23, r0); return ctx; }
+
+    let box = mem_get64(ctx, 19);
+    mem_set64(box, 0, 0);
+    let r1 = ffi_call2(f_dget, box, 0);
+    if (r1 != 0) { mem_set64(ctx, 23, r1); return ctx; }
+    let dev = mem_get64(box, 0) & 4294967295;
+    mem_set64(ctx, 13, dev);
+
+    mem_set64(box, 1, 0);
+    let r2 = ffi_call3(f_cctx, box + 8, 0, dev);
+    if (r2 != 0) { mem_set64(ctx, 23, r2); return ctx; }
+    mem_set64(ctx, 14, mem_get64(box, 1));
+    mem_set64(ctx, 0, 1);
+    return ctx;
+}
+
+fn nv_is_ready(ctx: int) -> int { return mem_get64(ctx, 0); }
+
+fn nv_qpc_now(ctx: int) -> int {
+    let fqpc = mem_get64(ctx, 16);
+    if (fqpc == 0) { return 0; }
+    let box = mem_get64(ctx, 19);
+    mem_set64(box, 10, 0);
+    ffi_call1(fqpc, box + 80);
+    return mem_get64(box, 10);
+}
+
+fn nv_qpf_hz(ctx: int) -> int { return mem_get64(ctx, 18); }
+
+fn nv_load_ptx_file(ctx: int, ptx_path: str) -> int {
+    if (mem_get64(ctx, 0) == 0) { return 0; }
+    let ptx_buf = alloc(65536);
+    let n = file_read(ptx_path, ptx_buf, 65530);
+    if (n <= 0) { return 0; }
+    mem_set8(ptx_buf, n, 0);
+    let box = mem_get64(ctx, 19);
+    mem_set64(box, 2, 0);
+    # cuModuleLoadDataEx(CUmodule* mod, const void* image, 0, NULL, NULL)
+    let r = ffi_call5(mem_get64(ctx, 5), box + 16, ptx_buf, 0, 0, 0);
+    if (r != 0) { mem_set64(ctx, 23, r); return 0; }
+    let mod_h = mem_get64(box, 2);
+    mem_set64(ctx, 15, mod_h);
+    return mod_h;
+}
+
+fn nv_get_kernel(ctx: int, mod_h: int, fn_name: str) -> int {
+    if (mem_get64(ctx, 0) == 0 || mod_h == 0) { return 0; }
+    let box = mem_get64(ctx, 19);
+    mem_set64(box, 3, 0);
+    let r = ffi_call3(mem_get64(ctx, 6), box + 24, mod_h, fn_name);
+    if (r != 0) { mem_set64(ctx, 23, r); return 0; }
+    return mem_get64(box, 3);
+}
+
+fn nv_malloc(ctx: int, bytes: int) -> int {
+    if (mem_get64(ctx, 0) == 0) { return 0; }
+    let box = mem_get64(ctx, 19);
+    mem_set64(box, 4, 0);
+    let r = ffi_call2(mem_get64(ctx, 7), box + 32, bytes);
+    if (r != 0) { mem_set64(ctx, 23, r); return 0; }
+    return mem_get64(box, 4);
+}
+
+fn nv_free(ctx: int, dptr: int) -> int {
+    if (mem_get64(ctx, 0) == 0 || dptr == 0) { return 0; }
+    return ffi_call1(mem_get64(ctx, 8), dptr);
+}
+
+fn nv_htod(ctx: int, dst_dev: int, src_host: int, bytes: int) -> int {
+    if (mem_get64(ctx, 0) == 0) { return 1; }
+    return ffi_call3(mem_get64(ctx, 9), dst_dev, src_host, bytes);
+}
+
+fn nv_dtoh(ctx: int, dst_host: int, src_dev: int, bytes: int) -> int {
+    if (mem_get64(ctx, 0) == 0) { return 1; }
+    return ffi_call3(mem_get64(ctx, 10), dst_host, src_dev, bytes);
+}
+
+fn nv_sync(ctx: int) -> int {
+    if (mem_get64(ctx, 0) == 0) { return 1; }
+    return ffi_call0(mem_get64(ctx, 12));
+}
+
+# Launches alontas_q4_gemv(d_W, d_x, d_y, rows, blocks) with grid=(rows,1,1), block=(32,1,1)
+fn nv_launch_q4_gemv(ctx: int, kern: int, d_W: int, d_x: int, d_y: int, rows: int, blocks: int) -> int {
+    if (mem_get64(ctx, 0) == 0 || kern == 0) { return 1; }
+    let vals = mem_get64(ctx, 21);
+    let ptrs = mem_get64(ctx, 22);
+    mem_set64(vals, 0, d_W);
+    mem_set64(vals, 1, d_x);
+    mem_set64(vals, 2, d_y);
+    nv_set_u32(vals, 24, rows);
+    nv_set_u32(vals, 28, blocks);
+
+    # kernelParams = array of POINTERS to each argument variable!
+    mem_set64(ptrs, 0, vals);
+    mem_set64(ptrs, 1, vals + 8);
+    mem_set64(ptrs, 2, vals + 16);
+    mem_set64(ptrs, 3, vals + 24);
+    mem_set64(ptrs, 4, vals + 28);
+
+    let la = mem_get64(ctx, 20);
+    mem_set64(la, 0, kern);
+    mem_set64(la, 1, rows); # gridDimX = rows (1 warp = 1 row)
+    mem_set64(la, 2, 1);    # gridDimY
+    mem_set64(la, 3, 1);    # gridDimZ
+    mem_set64(la, 4, 32);   # blockDimX = 32 (1 warp)
+    mem_set64(la, 5, 1);    # blockDimY
+    mem_set64(la, 6, 1);    # blockDimZ
+    mem_set64(la, 7, 0);    # sharedMemBytes
+    mem_set64(la, 8, 0);    # hStream
+    mem_set64(la, 9, ptrs); # kernelParams
+    mem_set64(la, 10, 0);   # extra
+    return ffi_call11_arr(mem_get64(ctx, 11), la);
+}

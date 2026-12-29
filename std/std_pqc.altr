@@ -1,0 +1,201 @@
+# ============================================================================
+# ALTRON v4.0 STANDARD LIBRARY: std_pqc.altr (Post-Quantum Lattice Crypto)
+# NIST FIPS 203 ML-KEM-768 Ring (q=3329, N=256, k=3 Module-LWE) + Vault Crypto
+# 100% Pure ALTRON v4.0 (0% OpenSSL, 0% C11, 0% Python)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ============================================================================
+
+import "std_vmem.altr";
+
+fn pqc_mod_q(x: int) -> int {
+    let r = x % 3329;
+    if (r < 0) { r += 3329; }
+    return r;
+}
+
+fn pqc_pow_q(base: int, exp: int) -> int {
+    let res = 1;
+    let b = pqc_mod_q(base);
+    let e = exp;
+    while (e > 0) {
+        if ((e & 1) != 0) { res = (res * b) % 3329; }
+        b = (b * b) % 3329;
+        e = e >>> 1;
+    }
+    return res;
+}
+
+fn pqc_br7(x: int) -> int {
+    let r = 0; let i = 0;
+    while (i < 7) { r = (r << 1) | ((x >>> i) & 1); i += 1; }
+    return r;
+}
+
+fn pqc_prng(seed_ptr) -> int {
+    let s = mem_get64(seed_ptr, 0);
+    s = (s * 6364136223846793005 + 1442695040888963407) & 9223372036854775807;
+    mem_set64(seed_ptr, 0, s);
+    return s;
+}
+
+fn pqc_init_zetas(z_tab) -> int {
+    let i = 0;
+    while (i < 128) { mem_set64(z_tab, i, pqc_pow_q(17, pqc_br7(i))); i += 1; }
+    return 0;
+}
+
+fn pqc_sample_uni(out_p, seed_ptr) -> int {
+    let i = 0;
+    while (i < 256) { mem_set64(out_p, i, (pqc_prng(seed_ptr) >>> 20) % 3329); i += 1; }
+    return 0;
+}
+
+fn pqc_sample_cbd2(out_p, seed_ptr) -> int {
+    let i = 0;
+    while (i < 256) {
+        let r = pqc_prng(seed_ptr) >>> 20;
+        let a = (r & 1) + ((r >>> 2) & 1);
+        let b = ((r >>> 1) & 1) + ((r >>> 3) & 1);
+        mem_set64(out_p, i, pqc_mod_q(a - b));
+        i += 1;
+    }
+    return 0;
+}
+
+fn pqc_poly_add(a, b, out_p) -> int {
+    let i = 0;
+    while (i < 256) { mem_set64(out_p, i, pqc_mod_q(mem_get64(a, i) + mem_get64(b, i))); i += 1; }
+    return 0;
+}
+
+fn pqc_poly_sub(a, b, out_p) -> int {
+    let i = 0;
+    while (i < 256) { mem_set64(out_p, i, pqc_mod_q(mem_get64(a, i) - mem_get64(b, i))); i += 1; }
+    return 0;
+}
+
+fn pqc_ntt_fwd(p, z_tab) -> int {
+    let k = 1; let len = 128;
+    while (len >= 2) {
+        let start = 0;
+        while (start < 256) {
+            let zeta = mem_get64(z_tab, k); k += 1;
+            let j = start;
+            while (j < start + len) {
+                let t = (zeta * mem_get64(p, j + len)) % 3329;
+                let u = mem_get64(p, j);
+                mem_set64(p, j + len, pqc_mod_q(u - t));
+                mem_set64(p, j, pqc_mod_q(u + t));
+                j += 1;
+            }
+            start += len * 2;
+        }
+        len = len >>> 1;
+    }
+    return 0;
+}
+
+fn pqc_ntt_inv(p, z_tab) -> int {
+    let k = 127; let len = 2;
+    while (len <= 128) {
+        let start = 0;
+        while (start < 256) {
+            let zeta = mem_get64(z_tab, k); k -= 1;
+            let j = start;
+            while (j < start + len) {
+                let u = mem_get64(p, j);
+                let v = mem_get64(p, j + len);
+                mem_set64(p, j, pqc_mod_q(u + v));
+                mem_set64(p, j + len, (zeta * pqc_mod_q(v - u)) % 3329);
+                j += 1;
+            }
+            start += len * 2;
+        }
+        len = len << 1;
+    }
+    let i = 0;
+    while (i < 256) { mem_set64(p, i, (mem_get64(p, i) * 3303) % 3329); i += 1; }
+    return 0;
+}
+
+fn pqc_ntt_basemul(a_ntt, b_ntt, out_ntt, z_tab) -> int {
+    let i = 0;
+    while (i < 64) {
+        let g = mem_get64(z_tab, 64 + i);
+        let idx = i * 4;
+        let a0 = mem_get64(a_ntt, idx);     let a1 = mem_get64(a_ntt, idx + 1);
+        let b0 = mem_get64(b_ntt, idx);     let b1 = mem_get64(b_ntt, idx + 1);
+        mem_set64(out_ntt, idx,     pqc_mod_q(a0 * b0 + ((a1 * b1) % 3329) * g));
+        mem_set64(out_ntt, idx + 1, pqc_mod_q(a0 * b1 + a1 * b0));
+        let c0 = mem_get64(a_ntt, idx + 2); let c1 = mem_get64(a_ntt, idx + 3);
+        let d0 = mem_get64(b_ntt, idx + 2); let d1 = mem_get64(b_ntt, idx + 3);
+        mem_set64(out_ntt, idx + 2, pqc_mod_q(c0 * d0 - ((c1 * d1) % 3329) * g));
+        mem_set64(out_ntt, idx + 3, pqc_mod_q(c0 * d1 + c1 * d0));
+        i += 1;
+    }
+    return 0;
+}
+
+fn pqc_poly_mul(a, b, out_p, z_tab, ta, tb) -> int {
+    let i = 0;
+    while (i < 256) { mem_set64(ta, i, mem_get64(a, i)); mem_set64(tb, i, mem_get64(b, i)); i += 1; }
+    pqc_ntt_fwd(ta, z_tab);
+    pqc_ntt_fwd(tb, z_tab);
+    pqc_ntt_basemul(ta, tb, out_p, z_tab);
+    pqc_ntt_inv(out_p, z_tab);
+    return 0;
+}
+
+# Module-LWE k=3 (ML-KEM-768 rank): 3x3 matrix * 3-vector + 3-error
+fn mlkem768_matvec(A_mat, vec_s, err_e, out_t, transpose: int, z_tab, ta, tb, prod) -> int {
+    let row = 0;
+    while (row < 3) {
+        let dst = out_t + row * 2048;
+        let i = 0; while (i < 256) { mem_set64(dst, i, mem_get64(err_e + row * 2048, i)); i += 1; }
+        let col = 0;
+        while (col < 3) {
+            let a_idx = row * 3 + col;
+            if (transpose == 1) { a_idx = col * 3 + row; }
+            pqc_poly_mul(A_mat + a_idx * 2048, vec_s + col * 2048, prod, z_tab, ta, tb);
+            pqc_poly_add(dst, prod, dst);
+            col += 1;
+        }
+        row += 1;
+    }
+    return 0;
+}
+
+# Module-LWE k=3 inner product <u, v> in R_q
+fn mlkem768_dot(u_vec, v_vec, out_p, z_tab, ta, tb, prod) -> int {
+    let i = 0; while (i < 256) { mem_set64(out_p, i, 0); i += 1; }
+    let r = 0;
+    while (r < 3) {
+        pqc_poly_mul(u_vec + r * 2048, v_vec + r * 2048, prod, z_tab, ta, tb);
+        pqc_poly_add(out_p, prod, out_p);
+        r += 1;
+    }
+    return 0;
+}
+
+# Post-Quantum Stream Cipher XOR derived from 256-bit ML-KEM-768 Shared Secret
+fn pqc_vault_xor_stream(buf, nbytes: int, key_bits_256) -> int {
+    # Pack 256 key bits into 4x 64-bit state words
+    let k0 = 0; let k1 = 0; let k2 = 0; let k3 = 0;
+    let i = 0;
+    while (i < 64) {
+        if (mem_get64(key_bits_256, i) != 0)       { k0 = k0 | (1 << i); }
+        if (mem_get64(key_bits_256, 64 + i) != 0)  { k1 = k1 | (1 << i); }
+        if (mem_get64(key_bits_256, 128 + i) != 0) { k2 = k2 | (1 << i); }
+        if (mem_get64(key_bits_256, 192 + i) != 0) { k3 = k3 | (1 << i); }
+        i += 1;
+    }
+    let st = k0 ^ k1 ^ k2 ^ k3 ^ 2654435761;
+    let p = 0;
+    while (p < nbytes) {
+        st = (st * 6364136223846793005 + k1 + p + 1442695040888963407);
+        let ks = (st >>> 24) & 255;
+        mem_set8(buf, p, mem_get8(buf, p) ^ ks);
+        p += 1;
+    }
+    return 0;
+}

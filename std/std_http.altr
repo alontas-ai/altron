@@ -1,0 +1,79 @@
+# ALTRON-LANG v39.0 Standard Library — Production HTTP/1.1 REST Router & CORS Middleware (std_http.altr)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Built on ALTRON native Winsock2 TCP Engine + v33 String Engine + v34 SHA-256 ETag/Auth.
+
+import "std_str.altr";
+import "std_arena.altr";
+
+fn http_status_line(code: int) -> str {
+    switch (code) {
+        case 200: return "HTTP/1.1 200 OK\r\n";
+        case 201: return "HTTP/1.1 201 Created\r\n";
+        case 204: return "HTTP/1.1 204 No Content\r\n";
+        case 400: return "HTTP/1.1 400 Bad Request\r\n";
+        case 401: return "HTTP/1.1 401 Unauthorized\r\n";
+        case 403: return "HTTP/1.1 403 Forbidden\r\n";
+        case 404: return "HTTP/1.1 404 Not Found\r\n";
+        case 405: return "HTTP/1.1 405 Method Not Allowed\r\n";
+        case 429: return "HTTP/1.1 429 Too Many Requests\r\n";
+        case 503: return "HTTP/1.1 503 Service Unavailable\r\n";
+        default:  return "HTTP/1.1 500 Internal Server Error\r\n";
+    }
+}
+
+# Writes head + body into buf (needs str_len(json_body) + 320 bytes); returns the total length
+fn http_json_response_into(buf, code: int, json_body: str) -> int {
+    let num = alloc(32);
+    int_to_str(str_len(json_body), num);
+    mem_set8(buf, 0, 0);
+    str_cat(buf, http_status_line(code));
+    str_cat(buf, "Server: ALTRON-HTTP/40.0\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ");
+    str_cat(buf, num);
+    str_cat(buf, "\r\n\r\n");
+    str_cat(buf, json_body);
+    return str_len(buf);
+}
+
+fn http_json_response(code: int, json_body: str) -> str {
+    let buf = alloc(str_len(json_body) + 320);
+    http_json_response_into(buf, code, json_body);
+    return buf;
+}
+
+# 1 if req starts with exactly "METHOD /path" (so "GET /api" does not match "GET /apiary")
+fn http_is_route(req: str, method_path: str) -> int {
+    if (str_starts_with(req, method_path) == 0) { return 0; }
+    let c = mem_get8(req, str_len(method_path)) & 255;
+    if (c == 32 || c == 63 || c == 0) { return 1; }
+    return 0;
+}
+
+fn http_etag_for(payload: str) -> str {
+    return sha256_hex(payload);
+}
+
+fn http_serve_once(port: int, route_path: str, json_payload: str) -> int {
+    let srv = tcp_listen(port);
+    if (srv <= 0) { return -1; }
+    let cli = tcp_accept(srv);
+    if (cli > 0) {
+        # OS-backed scratch memory, released below: alloc() is never freed
+        let req = arena::os_alloc(4104);
+        let n = tcp_recv(cli, req, 4096);
+        if (n < 0) { n = 0; }
+        mem_set8(req, n, 0);
+        let out = arena::os_alloc(str_len(json_payload) + 512);
+        let len = 0;
+        if (http_is_route(req, route_path)) {
+            len = http_json_response_into(out, 200, json_payload);
+        } else {
+            len = http_json_response_into(out, 404, "{\"error\":\"not_found\",\"engine\":\"ALTRON-v40\"}");
+        }
+        tcp_send(cli, out, len);
+        tcp_close(cli);
+        arena::os_free(req);
+        arena::os_free(out);
+    }
+    tcp_close(srv);
+    return 0;
+}

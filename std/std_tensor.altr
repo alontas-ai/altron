@@ -1,0 +1,93 @@
+# ALTRON v2 Standard Library: std_tensor.altr
+# Native Tensor Struct, 4x Unrolled Integer Dot Product, Q1024 MatMul & Q4 Quantizer
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+
+import "std_vmem.altr";
+
+struct Tensor {
+    data
+    rows
+    cols
+}
+
+fn tensor_new(a, r, c) {
+    let t = alloc(sizeof(Tensor));
+    t.rows = r;
+    t.cols = c;
+    t.data = arena_alloc(a, r * c * 8);
+    return t;
+}
+
+fn vec_dot_i64_4x(p, q, n) {
+    let acc0 = 0;
+    let acc1 = 0;
+    let acc2 = 0;
+    let acc3 = 0;
+    let i = 0;
+    let lim = n & (0 - 4);
+    while (i < lim) {
+        acc0 += mem_get64(p, i) * mem_get64(q, i);
+        acc1 += mem_get64(p, i + 1) * mem_get64(q, i + 1);
+        acc2 += mem_get64(p, i + 2) * mem_get64(q, i + 2);
+        acc3 += mem_get64(p, i + 3) * mem_get64(q, i + 3);
+        i += 4;
+    }
+    let total = acc0 + acc1 + acc2 + acc3;
+    while (i < n) {
+        total += mem_get64(p, i) * mem_get64(q, i);
+        i += 1;
+    }
+    return total;
+}
+
+fn matmul_q1024(A, B, C) {
+    let M = A.rows;
+    let K = A.cols;
+    let N = B.cols;
+    let ad = A.data;
+    let bd = B.data;
+    let cd = C.data;
+    let i = 0;
+    while (i < M) {
+        let j = 0;
+        while (j < N) {
+            let acc = 0;
+            let k = 0;
+            while (k < K) {
+                acc += mem_get64(ad, i * K + k) * mem_get64(bd, k * N + j);
+                k += 1;
+            }
+            mem_set64(cd, i * N + j, acc >> 10);
+            j += 1;
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+fn q4_quantize_tensor(t, qmax) {
+    let n = t.rows * t.cols;
+    let d = t.data;
+    let max_abs = 0;
+    let i = 0;
+    while (i < n) {
+        let w = mem_get64(d, i);
+        if (w < 0) { w = 0 - w; }
+        if (w > max_abs) { max_abs = w; }
+        i += 1;
+    }
+    if (max_abs == 0) { return 0; }
+    let j = 0;
+    while (j < n) {
+        let w = mem_get64(d, j);
+        let neg = 0;
+        if (w < 0) { neg = 1; w = 0 - w; }
+        let q = (w * qmax + (max_abs >> 1)) / max_abs;
+        if (q > qmax) { q = qmax; }
+        let dq = (q * max_abs) / qmax;
+        if (neg == 1) { dq = 0 - dq; }
+        mem_set64(d, j, dq);
+        j += 1;
+    }
+    return max_abs;
+}

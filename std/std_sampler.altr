@@ -1,0 +1,153 @@
+# ============================================================================
+# ALTRON-LANG v6.0 STANDARD LIBRARY: std_sampler.altr (Module 28)
+# XGrammar Bitmask Logit Filter + Deterministic xorshift64* + Top-K / Temp Sampler
+# Designed for 0% syntax hallucination + RFT K-rollout stochastic exploration
+# 100% Pure ALTRON v6.0 | 0% Python | 0% C/C++ | 0% External Libs
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ============================================================================
+
+# Deterministic xorshift64* PRNG (updates seed_box[0], returns positive 62-bit int)
+fn sampler_rand(seed_box) -> int {
+    let x = mem_get64(seed_box, 0);
+    if (x == 0) { x = 88172645463325252; }
+    x = x ^ (x >> 12);
+    x = x ^ (x << 25);
+    x = x ^ (x >> 27);
+    mem_set64(seed_box, 0, x);
+    let r = (x * 2685821657736338717) & 4611686018427387903;
+    return r;
+}
+
+# Sets bit `tok_id` in u64 bitmask array `bmask`
+fn bitmask_allow(bmask, tok_id: int) -> int {
+    let w = tok_id / 64;
+    let b = tok_id % 64;
+    let cur = mem_get64(bmask, w);
+    mem_set64(bmask, w, cur | (1 << b));
+    return 1;
+}
+
+# Checks if bit `tok_id` is allowed (returns 1 if legal, 0 if masked)
+fn bitmask_is_allowed(bmask, tok_id: int) -> int {
+    let w = tok_id / 64;
+    let b = tok_id % 64;
+    let cur = mem_get64(bmask, w);
+    if (((cur >> b) & 1) != 0) { return 1; }
+    return 0;
+}
+
+# Applies XGrammar bitmask in-place to integer-scaled logits[0..vocab-1]
+# Disallowed tokens are set to -1000000000 (-inf sentinel)
+fn sampler_apply_bitmask(logits, bmask, vocab: int) -> int {
+    let masked = 0;
+    let i = 0;
+    while (i < vocab) {
+        if (bitmask_is_allowed(bmask, i) == 0) {
+            mem_set64(logits, i, 0 - 1000000000);
+            masked += 1;
+        }
+        i += 1;
+    }
+    return masked;
+}
+
+# Greedy argmax over masked logits (temp == 0)
+fn sampler_argmax(logits, vocab: int) -> int {
+    let best_i = 0;
+    let best_v = mem_get64(logits, 0);
+    let i = 1;
+    while (i < vocab) {
+        let v = mem_get64(logits, i);
+        if (v > best_v) {
+            best_v = v;
+            best_i = i;
+        }
+        i += 1;
+    }
+    return best_i;
+}
+
+# Top-K temperature-weighted stochastic sampler over masked logits (for RFT K-rollouts)
+# temp_milli: 0 = greedy, 700 = temp 0.7, 1000 = temp 1.0
+# top_ids/top_vals: scratch arrays of at least K*8 bytes
+fn sampler_sample_topk(logits, vocab: int, k: int, temp_milli: int, seed_box, top_ids, top_vals) -> int {
+    if (temp_milli <= 0) { return sampler_argmax(logits, vocab); }
+    let kk = k;
+    if (kk < 1) { kk = 1; }
+    if (kk > vocab) { kk = vocab; }
+
+    # Initialize top-K slots with -inf
+    let j = 0;
+    while (j < kk) {
+        mem_set64(top_ids, j, 0 - 1);
+        mem_set64(top_vals, j, 0 - 1000000000);
+        j += 1;
+    }
+
+    # Find top-K allowed tokens
+    let i = 0;
+    while (i < vocab) {
+        let v = mem_get64(logits, i);
+        if (v > (0 - 999999999)) {
+            # Find minimum slot in top-K
+            let min_slot = 0;
+            let min_val = mem_get64(top_vals, 0);
+            let s = 1;
+            while (s < kk) {
+                let sv = mem_get64(top_vals, s);
+                if (sv < min_val) {
+                    min_val = sv;
+                    min_slot = s;
+                }
+                s += 1;
+            }
+            if (v > min_val) {
+                mem_set64(top_vals, min_slot, v);
+                mem_set64(top_ids, min_slot, i);
+            }
+        }
+        i += 1;
+    }
+
+    # Temperature-scaled positive weights (relative to min top-K score + 100)
+    let min_top = 1000000000;
+    let valid_cnt = 0;
+    j = 0;
+    while (j < kk) {
+        if (mem_get64(top_ids, j) >= 0) {
+            let tv = mem_get64(top_vals, j);
+            if (tv < min_top) { min_top = tv; }
+            valid_cnt += 1;
+        }
+        j += 1;
+    }
+    if (valid_cnt == 0) { return sampler_argmax(logits, vocab); }
+
+    let total_w = 0;
+    j = 0;
+    while (j < kk) {
+        if (mem_get64(top_ids, j) >= 0) {
+            let diff = mem_get64(top_vals, j) - min_top;
+            let w = ((diff * 1000) / temp_milli) + 100;
+            if (w < 1) { w = 1; }
+            mem_set64(top_vals, j, w);
+            total_w += w;
+        } else {
+            mem_set64(top_vals, j, 0);
+        }
+        j += 1;
+    }
+
+    let r = sampler_rand(seed_box) % total_w;
+    let acc = 0;
+    j = 0;
+    while (j < kk) {
+        let w = mem_get64(top_vals, j);
+        acc += w;
+        if ((w > 0) && (r < acc)) {
+            return mem_get64(top_ids, j);
+        }
+        j += 1;
+    }
+    return mem_get64(top_ids, 0);
+}

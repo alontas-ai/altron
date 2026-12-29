@@ -1,0 +1,696 @@
+# ==============================================================================
+# ALTRON v4.1 STANDARD LIBRARY MODULE #21: std_gguf.altr (v2 - Full Qwen2.5)
+# 100% Pure ALTRON Native GGUF v3 Parser + FP16 + F32 + Q4_K + Q6_K + Tokenizer
+# Zero llama.cpp | Zero Ollama | Zero Python | Zero C11 | Zero-Copy mmap_open
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+fn gguf_u16(base, off: int) -> int {
+    return mem_get8(base, off) | (mem_get8(base, off + 1) << 8);
+}
+
+fn gguf_u32(base, off: int) -> int {
+    let b0 = mem_get8(base, off);
+    let b1 = mem_get8(base, off + 1);
+    let b2 = mem_get8(base, off + 2);
+    let b3 = mem_get8(base, off + 3);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+fn gguf_u64(base, off: int) -> int {
+    let lo = gguf_u32(base, off);
+    let hi = gguf_u32(base, off + 4);
+    return lo | (hi << 32);
+}
+
+fn gguf_key_eq(base, off: int, slen: int, target: str) -> int {
+    let tlen = str_len(target);
+    if (slen != tlen) { return 0; }
+    for (let i = 0; i < tlen; i += 1) {
+        if (mem_get8(base, off + i) != mem_get8(target, i)) { return 0; }
+    }
+    return 1;
+}
+
+fn gguf_scalar_size(vtype: int) -> int {
+    if (vtype == 0 || vtype == 1 || vtype == 7) { return 1; }
+    if (vtype == 2 || vtype == 3) { return 2; }
+    if (vtype == 4 || vtype == 5 || vtype == 6) { return 4; }
+    if (vtype == 10 || vtype == 11 || vtype == 12) { return 8; }
+    return 0 - 1;
+}
+
+fn gguf_skip_val(base, off: int, vtype: int) -> int {
+    let sz = gguf_scalar_size(vtype);
+    if (sz > 0) { return off + sz; }
+    if (vtype == 8) {
+        let slen = gguf_u64(base, off);
+        return off + 8 + slen;
+    }
+    if (vtype == 9) {
+        let etype = gguf_u32(base, off);
+        let cnt = gguf_u64(base, off + 4);
+        let p = off + 12;
+        let esz = gguf_scalar_size(etype);
+        if (esz > 0) { return p + cnt * esz; }
+        for (let i = 0; i < cnt; i += 1) {
+            p = gguf_skip_val(base, p, etype);
+        }
+        return p;
+    }
+    return off;
+}
+
+# Exact IEEE-754 Half-Float (FP16 -> f64)
+fn gguf_fp16_to_f64(h: int) -> f64 {
+    let sign = (h >>> 15) & 1;
+    let exp  = (h >>> 10) & 31;
+    let mant = h & 1023;
+    let val: f64 = f64_from_i(0);
+    if (exp == 0) {
+        if (mant == 0) { return val; }
+        val = f64_div(f64_from_i(mant), f64_from_i(16777216));
+    } else if (exp == 31) {
+        return f64_from_i(0);
+    } else {
+        let num: f64 = f64_from_i(1024 + mant);
+        let shift = exp - 25;
+        if (shift >= 0) {
+            val = f64_mul(num, f64_from_i(1 << shift));
+        } else {
+            val = f64_div(num, f64_from_i(1 << (0 - shift)));
+        }
+    }
+    if (sign == 1) { val = f64_sub(f64_from_i(0), val); }
+    return val;
+}
+
+# Exact IEEE-754 Single-Float (F32 -> f64), safe across full exponent range
+fn gguf_f32_to_f64(u: int) -> f64 {
+    let sign = (u >>> 31) & 1;
+    let exp  = (u >>> 23) & 255;
+    let mant = u & 8388607;
+    if (exp == 0 || exp == 255) { return f64_from_i(0); }
+    let val: f64 = f64_from_i(8388608 + mant);
+    let shift = exp - 150;
+    while (shift > 50) {
+        val = f64_mul(val, f64_from_i(1 << 50));
+        shift -= 50;
+    }
+    while (shift < 0 - 50) {
+        val = f64_div(val, f64_from_i(1 << 50));
+        shift += 50;
+    }
+    if (shift > 0) {
+        val = f64_mul(val, f64_from_i(1 << shift));
+    } else if (shift < 0) {
+        val = f64_div(val, f64_from_i(1 << (0 - shift)));
+    }
+    if (sign == 1) { val = f64_sub(f64_from_i(0), val); }
+    return val;
+}
+
+fn gguf_load_f32_vec(src_ptr, dst_f64, n: int) {
+    for (let i = 0; i < n; i += 1) {
+        mem_set64(dst_f64, i, gguf_f32_to_f64(gguf_u32(src_ptr, i * 4)));
+    }
+    return 0;
+}
+
+# Q4_K (ggml_type=12, 144 B per 256 weights)
+fn gguf_q4k_scale(sc_ptr, j: int) -> int {
+    if (j < 4) { return mem_get8(sc_ptr, j) & 63; }
+    return (mem_get8(sc_ptr, j + 4) & 15) | ((mem_get8(sc_ptr, j - 4) >>> 6) << 4);
+}
+
+fn gguf_q4k_min(sc_ptr, j: int) -> int {
+    if (j < 4) { return mem_get8(sc_ptr, j + 4) & 63; }
+    return (mem_get8(sc_ptr, j + 4) >>> 4) | ((mem_get8(sc_ptr, j) >>> 6) << 4);
+}
+
+fn gguf_q4k_dot_block(blk_ptr, x_f64, x_off: int) -> f64 {
+    let d: f64    = gguf_fp16_to_f64(gguf_u16(blk_ptr, 0));
+    let dmin: f64 = gguf_fp16_to_f64(gguf_u16(blk_ptr, 2));
+    let sc_ptr = blk_ptr + 4;
+    let qs_ptr = blk_ptr + 16;
+
+    let acc: f64 = f64_from_i(0);
+    let is_idx = 0;
+    let q_off = 0;
+    let x_idx = x_off;
+
+    for (let grp = 0; grp < 4; grp += 1) {
+        let d1: f64 = f64_mul(d, f64_from_i(gguf_q4k_scale(sc_ptr, is_idx)));
+        let m1: f64 = f64_mul(dmin, f64_from_i(gguf_q4k_min(sc_ptr, is_idx)));
+        let d2: f64 = f64_mul(d, f64_from_i(gguf_q4k_scale(sc_ptr, is_idx + 1)));
+        let m2: f64 = f64_mul(dmin, f64_from_i(gguf_q4k_min(sc_ptr, is_idx + 1)));
+
+        for (let l1 = 0; l1 < 32; l1 += 1) {
+            let qv = mem_get8(qs_ptr, q_off + l1) & 15;
+            let w: f64 = f64_sub(f64_mul(d1, f64_from_i(qv)), m1);
+            acc = f64_add(acc, f64_mul(w, mem_get64(x_f64, x_idx + l1)));
+        }
+        for (let l2 = 0; l2 < 32; l2 += 1) {
+            let qv2 = (mem_get8(qs_ptr, q_off + l2) >>> 4) & 15;
+            let w2: f64 = f64_sub(f64_mul(d2, f64_from_i(qv2)), m2);
+            acc = f64_add(acc, f64_mul(w2, mem_get64(x_f64, x_idx + 32 + l2)));
+        }
+        q_off += 32;
+        x_idx += 64;
+        is_idx += 2;
+    }
+    return acc;
+}
+
+# Q6_K (ggml_type=14, 210 B per 256 weights): [0..127] ql, [128..191] qh, [192..207] scales(i8), [208..209] d(fp16)
+fn gguf_i8(ptr, off: int) -> int {
+    let v = mem_get8(ptr, off);
+    if (v >= 128) { return v - 256; }
+    return v;
+}
+
+fn gguf_q6k_dot_block(blk_ptr, x_f64, x_off: int) -> f64 {
+    let d: f64 = gguf_fp16_to_f64(gguf_u16(blk_ptr, 208));
+    let acc: f64 = f64_from_i(0);
+    for (let half = 0; half < 2; half += 1) {
+        let ql = blk_ptr + half * 64;
+        let qh = blk_ptr + 128 + half * 32;
+        let sc = blk_ptr + 192 + half * 8;
+        let y0 = x_off + half * 128;
+        for (let l = 0; l < 32; l += 1) {
+            let is = l / 16;
+            let ql_l  = mem_get8(ql, l);
+            let ql_l2 = mem_get8(ql, l + 32);
+            let qh_l  = mem_get8(qh, l);
+            let q1 = ((ql_l & 15) | ((qh_l & 3) << 4)) - 32;
+            let q2 = ((ql_l2 & 15) | (((qh_l >>> 2) & 3) << 4)) - 32;
+            let q3 = ((ql_l >>> 4) | (((qh_l >>> 4) & 3) << 4)) - 32;
+            let q4 = ((ql_l2 >>> 4) | (((qh_l >>> 6) & 3) << 4)) - 32;
+
+            let s0: f64 = f64_mul(d, f64_from_i(gguf_i8(sc, is)));
+            let s2: f64 = f64_mul(d, f64_from_i(gguf_i8(sc, is + 2)));
+            let s4: f64 = f64_mul(d, f64_from_i(gguf_i8(sc, is + 4)));
+            let s6: f64 = f64_mul(d, f64_from_i(gguf_i8(sc, is + 6)));
+
+            acc = f64_add(acc, f64_mul(f64_mul(s0, f64_from_i(q1)), mem_get64(x_f64, y0 + l)));
+            acc = f64_add(acc, f64_mul(f64_mul(s2, f64_from_i(q2)), mem_get64(x_f64, y0 + l + 32)));
+            acc = f64_add(acc, f64_mul(f64_mul(s4, f64_from_i(q3)), mem_get64(x_f64, y0 + l + 64)));
+            acc = f64_add(acc, f64_mul(f64_mul(s6, f64_from_i(q4)), mem_get64(x_f64, y0 + l + 96)));
+        }
+    }
+    return acc;
+}
+
+fn gguf_q6k_dequant_row(row_ptr, dst_f64, n_elems: int) {
+    let nblks = n_elems / 256;
+    for (let b = 0; b < nblks; b += 1) {
+        let blk = row_ptr + b * 210;
+        let d: f64 = gguf_fp16_to_f64(gguf_u16(blk, 208));
+        for (let half = 0; half < 2; half += 1) {
+            let ql = blk + half * 64;
+            let qh = blk + 128 + half * 32;
+            let sc = blk + 192 + half * 8;
+            let y0 = b * 256 + half * 128;
+            for (let l = 0; l < 32; l += 1) {
+                let is = l / 16;
+                let ql_l  = mem_get8(ql, l);
+                let ql_l2 = mem_get8(ql, l + 32);
+                let qh_l  = mem_get8(qh, l);
+                let q1 = ((ql_l & 15) | ((qh_l & 3) << 4)) - 32;
+                let q2 = ((ql_l2 & 15) | (((qh_l >>> 2) & 3) << 4)) - 32;
+                let q3 = ((ql_l >>> 4) | (((qh_l >>> 4) & 3) << 4)) - 32;
+                let q4 = ((ql_l2 >>> 4) | (((qh_l >>> 6) & 3) << 4)) - 32;
+                mem_set64(dst_f64, y0 + l,      f64_mul(f64_mul(d, f64_from_i(gguf_i8(sc, is))),     f64_from_i(q1)));
+                mem_set64(dst_f64, y0 + l + 32, f64_mul(f64_mul(d, f64_from_i(gguf_i8(sc, is + 2))), f64_from_i(q2)));
+                mem_set64(dst_f64, y0 + l + 64, f64_mul(f64_mul(d, f64_from_i(gguf_i8(sc, is + 4))), f64_from_i(q3)));
+                mem_set64(dst_f64, y0 + l + 96, f64_mul(f64_mul(d, f64_from_i(gguf_i8(sc, is + 6))), f64_from_i(q4)));
+            }
+        }
+    }
+    return 0;
+}
+
+fn gguf_q4k_dequant_row(row_ptr, dst_f64, n_elems: int) {
+    let nblks = n_elems / 256;
+    for (let b = 0; b < nblks; b += 1) {
+        let blk = row_ptr + b * 144;
+        let d: f64    = gguf_fp16_to_f64(gguf_u16(blk, 0));
+        let dmin: f64 = gguf_fp16_to_f64(gguf_u16(blk, 2));
+        let sc_ptr = blk + 4;
+        let qs_ptr = blk + 16;
+        let is_idx = 0;
+        let q_off = 0;
+        let y0 = b * 256;
+        for (let grp = 0; grp < 4; grp += 1) {
+            let d1: f64 = f64_mul(d, f64_from_i(gguf_q4k_scale(sc_ptr, is_idx)));
+            let m1: f64 = f64_mul(dmin, f64_from_i(gguf_q4k_min(sc_ptr, is_idx)));
+            let d2: f64 = f64_mul(d, f64_from_i(gguf_q4k_scale(sc_ptr, is_idx + 1)));
+            let m2: f64 = f64_mul(dmin, f64_from_i(gguf_q4k_min(sc_ptr, is_idx + 1)));
+            for (let l1 = 0; l1 < 32; l1 += 1) {
+                let qv = mem_get8(qs_ptr, q_off + l1) & 15;
+                mem_set64(dst_f64, y0 + l1, f64_sub(f64_mul(d1, f64_from_i(qv)), m1));
+            }
+            for (let l2 = 0; l2 < 32; l2 += 1) {
+                let qv2 = (mem_get8(qs_ptr, q_off + l2) >>> 4) & 15;
+                mem_set64(dst_f64, y0 + 32 + l2, f64_sub(f64_mul(d2, f64_from_i(qv2)), m2));
+            }
+            q_off += 32; y0 += 64; is_idx += 2;
+        }
+    }
+    return 0;
+}
+
+# Unified MatVec: y[rows] = W[rows, cols] @ x[cols] supporting Q4_K (12), Q6_K (14), F32 (0)
+fn gguf_matvec(w_ptr, w_type: int, x_f64, y_f64, rows: int, cols: int) {
+    let nblks = cols / 256;
+    if (w_type == 12) {
+        let row_bytes = nblks * 144;
+        for (let r = 0; r < rows; r += 1) {
+            let rp = w_ptr + r * row_bytes;
+            let acc: f64 = f64_from_i(0);
+            for (let b = 0; b < nblks; b += 1) {
+                acc = f64_add(acc, gguf_q4k_dot_block(rp + b * 144, x_f64, b * 256));
+            }
+            mem_set64(y_f64, r, acc);
+        }
+    } else if (w_type == 14) {
+        let row_bytes = nblks * 210;
+        for (let r = 0; r < rows; r += 1) {
+            let rp = w_ptr + r * row_bytes;
+            let acc: f64 = f64_from_i(0);
+            for (let b = 0; b < nblks; b += 1) {
+                acc = f64_add(acc, gguf_q6k_dot_block(rp + b * 210, x_f64, b * 256));
+            }
+            mem_set64(y_f64, r, acc);
+        }
+    } else if (w_type == 0) {
+        let row_bytes = cols * 4;
+        for (let r = 0; r < rows; r += 1) {
+            let rp = w_ptr + r * row_bytes;
+            let acc: f64 = f64_from_i(0);
+            for (let c = 0; c < cols; c += 1) {
+                let w: f64 = gguf_f32_to_f64(gguf_u32(rp, c * 4));
+                acc = f64_add(acc, f64_mul(w, mem_get64(x_f64, c)));
+            }
+            mem_set64(y_f64, r, acc);
+        }
+    }
+    return 0;
+}
+
+# Match "blk.<L>.<suffix>" -> returns layer index (0..63) or -1; writes slot_id (0..11)
+fn gguf_match_blk_tensor(base, off: int, slen: int, slot_out) -> int {
+    if (slen < 8) { return 0 - 1; }
+    if (mem_get8(base, off) != 98 || mem_get8(base, off + 1) != 108 || mem_get8(base, off + 2) != 107 || mem_get8(base, off + 3) != 46) {
+        return 0 - 1;
+    }
+    let p = off + 4;
+    let L = 0;
+    let digits = 0;
+    while (p < off + slen) {
+        let c = mem_get8(base, p);
+        if (c == 46) { p += 1; break; }
+        if (c < 48 || c > 57) { return 0 - 1; }
+        L = L * 10 + (c - 48);
+        digits += 1;
+        p += 1;
+    }
+    if (digits == 0 || L >= 64) { return 0 - 1; }
+    let rem = (off + slen) - p;
+    let sid = 0 - 1;
+    if (gguf_key_eq(base, p, rem, "attn_norm.weight") == 1)      { sid = 0; }
+    else if (gguf_key_eq(base, p, rem, "attn_q.weight") == 1)    { sid = 1; }
+    else if (gguf_key_eq(base, p, rem, "attn_q.bias") == 1)      { sid = 2; }
+    else if (gguf_key_eq(base, p, rem, "attn_k.weight") == 1)    { sid = 3; }
+    else if (gguf_key_eq(base, p, rem, "attn_k.bias") == 1)      { sid = 4; }
+    else if (gguf_key_eq(base, p, rem, "attn_v.weight") == 1)    { sid = 5; }
+    else if (gguf_key_eq(base, p, rem, "attn_v.bias") == 1)      { sid = 6; }
+    else if (gguf_key_eq(base, p, rem, "attn_output.weight") == 1){ sid = 7; }
+    else if (gguf_key_eq(base, p, rem, "ffn_norm.weight") == 1)  { sid = 8; }
+    else if (gguf_key_eq(base, p, rem, "ffn_gate.weight") == 1)  { sid = 9; }
+    else if (gguf_key_eq(base, p, rem, "ffn_up.weight") == 1)    { sid = 10; }
+    else if (gguf_key_eq(base, p, rem, "ffn_down.weight") == 1)  { sid = 11; }
+    if (sid < 0) { return 0 - 1; }
+    mem_set64(slot_out, 0, sid);
+    return L;
+}
+
+# Full Qwen2.5 GGUF v3 Indexer:
+#   layer_tbl: 64 * 12 * 2 int64 slots -> [ptr_off, type]
+#   global_tbl: 8 int64 slots -> [emb_off, emb_type, norm_off, norm_type, out_off, out_type, tok_arr_off, tok_cnt]
+fn gguf_index_qwen25(base, fsz: int, cfg, layer_tbl, global_tbl, tok_offs, tok_lens, max_toks: int) -> int {
+    for (let z = 0; z < 16; z += 1) { mem_set64(cfg, z, 0); }
+    for (let z2 = 0; z2 < 8; z2 += 1) { mem_set64(global_tbl, z2, 0 - 1); }
+    for (let z3 = 0; z3 < 64 * 12 * 2; z3 += 1) { mem_set64(layer_tbl, z3, 0 - 1); }
+    if (fsz < 24 || gguf_u32(base, 0) != 1179993927) { return 0; }
+
+    let ver = gguf_u32(base, 4);
+    let n_tensors = gguf_u64(base, 8);
+    let n_kv = gguf_u64(base, 16);
+    mem_set64(cfg, 0, 1); mem_set64(cfg, 1, ver); mem_set64(cfg, 2, n_tensors); mem_set64(cfg, 3, n_kv);
+
+    let p = 24;
+    for (let ki = 0; ki < n_kv; ki += 1) {
+        let klen = gguf_u64(base, p);
+        let koff = p + 8;
+        p = koff + klen;
+        let vtype = gguf_u32(base, p);
+        p += 4;
+
+        if (gguf_key_eq(base, koff, klen, "qwen2.block_count") == 1)           { mem_set64(cfg, 4, gguf_u32(base, p)); }
+        else if (gguf_key_eq(base, koff, klen, "qwen2.embedding_length") == 1) { mem_set64(cfg, 5, gguf_u32(base, p)); }
+        else if (gguf_key_eq(base, koff, klen, "qwen2.feed_forward_length") == 1) { mem_set64(cfg, 6, gguf_u32(base, p)); }
+        else if (gguf_key_eq(base, koff, klen, "qwen2.attention.head_count") == 1) { mem_set64(cfg, 7, gguf_u32(base, p)); }
+        else if (gguf_key_eq(base, koff, klen, "qwen2.attention.head_count_kv") == 1) { mem_set64(cfg, 8, gguf_u32(base, p)); }
+        else if (gguf_key_eq(base, koff, klen, "qwen2.context_length") == 1)   { mem_set64(cfg, 9, gguf_u32(base, p)); }
+        else if (gguf_key_eq(base, koff, klen, "tokenizer.ggml.tokens") == 1 && vtype == 9) {
+            let vcnt = gguf_u64(base, p + 4);
+            mem_set64(cfg, 10, vcnt);
+            mem_set64(global_tbl, 6, p + 12);
+            mem_set64(global_tbl, 7, vcnt);
+            let tp = p + 12;
+            let lim = vcnt;
+            if (lim > max_toks) { lim = max_toks; }
+            for (let t = 0; t < lim; t += 1) {
+                let tl = gguf_u64(base, tp);
+                mem_set64(tok_offs, t, tp + 8);
+                mem_set64(tok_lens, t, tl);
+                tp = tp + 8 + tl;
+            }
+        }
+        p = gguf_skip_val(base, p, vtype);
+    }
+
+    let slot_tmp = alloc(16);
+    let tinfo_start = p;
+    for (let ti = 0; ti < n_tensors; ti += 1) {
+        let nlen = gguf_u64(base, p);
+        let noff = p + 8;
+        p = noff + nlen;
+        let ndims = gguf_u32(base, p);
+        p = p + 4 + ndims * 8;
+        let gtype = gguf_u32(base, p);
+        let toff  = gguf_u64(base, p + 4);
+        p += 12;
+
+        if (gguf_key_eq(base, noff, nlen, "token_embd.weight") == 1) {
+            mem_set64(global_tbl, 0, toff); mem_set64(global_tbl, 1, gtype);
+        } else if (gguf_key_eq(base, noff, nlen, "output_norm.weight") == 1) {
+            mem_set64(global_tbl, 2, toff); mem_set64(global_tbl, 3, gtype);
+        } else if (gguf_key_eq(base, noff, nlen, "output.weight") == 1) {
+            mem_set64(global_tbl, 4, toff); mem_set64(global_tbl, 5, gtype);
+        } else {
+            let L = gguf_match_blk_tensor(base, noff, nlen, slot_tmp);
+            if (L >= 0) {
+                let sid = mem_get64(slot_tmp, 0);
+                let idx = (L * 12 + sid) * 2;
+                mem_set64(layer_tbl, idx, toff);
+                mem_set64(layer_tbl, idx + 1, gtype);
+            }
+        }
+    }
+
+    let rem = p % 32;
+    if (rem != 0) { p = p + (32 - rem); }
+    mem_set64(cfg, 11, p);
+    # Tie output.weight to token_embd.weight if absent (Qwen2.5-1.5B)
+    if (mem_get64(global_tbl, 4) < 0) {
+        mem_set64(global_tbl, 4, mem_get64(global_tbl, 0));
+        mem_set64(global_tbl, 5, mem_get64(global_tbl, 1));
+    }
+    return 1;
+}
+
+# === STD_GGUF v3: MULTI-THREAD MATVEC + LM HEAD + 151K BPE ENCODER ===
+
+# Lock-free worker for multi-threaded Q4_K / Q6_K / F32 MatVec
+# task[0]=w_ptr, task[1]=w_type, task[2]=x_f64, task[3]=y_f64, task[4]=r0, task[5]=r1, task[6]=cols
+fn _gguf_mv_worker(task) {
+    let w_ptr  = mem_get64(task, 0);
+    let w_type = mem_get64(task, 1);
+    let x_f64  = mem_get64(task, 2);
+    let y_f64  = mem_get64(task, 3);
+    let r0     = mem_get64(task, 4);
+    let r1     = mem_get64(task, 5);
+    let cols   = mem_get64(task, 6);
+    let nblks  = cols / 256;
+
+    if (w_type == 12) {
+        let row_bytes = nblks * 144;
+        for (let r = r0; r < r1; r += 1) {
+            let rp = w_ptr + r * row_bytes;
+            let acc: f64 = f64_from_i(0);
+            for (let b = 0; b < nblks; b += 1) {
+                acc = f64_add(acc, gguf_q4k_dot_block(rp + b * 144, x_f64, b * 256));
+            }
+            mem_set64(y_f64, r, acc);
+        }
+    } else if (w_type == 14) {
+        let row_bytes = nblks * 210;
+        for (let r = r0; r < r1; r += 1) {
+            let rp = w_ptr + r * row_bytes;
+            let acc: f64 = f64_from_i(0);
+            for (let b = 0; b < nblks; b += 1) {
+                acc = f64_add(acc, gguf_q6k_dot_block(rp + b * 210, x_f64, b * 256));
+            }
+            mem_set64(y_f64, r, acc);
+        }
+    } else if (w_type == 0) {
+        let row_bytes = cols * 4;
+        for (let r = r0; r < r1; r += 1) {
+            let rp = w_ptr + r * row_bytes;
+            let acc: f64 = f64_from_i(0);
+            for (let c = 0; c < cols; c += 1) {
+                let w: f64 = gguf_f32_to_f64(gguf_u32(rp, c * 4));
+                acc = f64_add(acc, f64_mul(w, mem_get64(x_f64, c)));
+            }
+            mem_set64(y_f64, r, acc);
+        }
+    }
+    return 0;
+}
+
+# Multi-threaded MatVec using native OS threads (spawn_thread + thread_join)
+# mt_buf must have at least 2048 bytes (16 handles + 16*8 int64 task slots)
+fn gguf_matvec_mt(w_ptr, w_type: int, x_f64, y_f64, rows: int, cols: int, nthreads: int, mt_buf) {
+    let nt = nthreads;
+    if (nt <= 1 || rows < 64) {
+        return gguf_matvec(w_ptr, w_type, x_f64, y_f64, rows, cols);
+    }
+    if (nt > 16) { nt = 16; }
+    if (nt > rows) { nt = rows; }
+    let handles = mt_buf;
+    let tasks   = mt_buf + 16 * 8;
+    let chunk   = rows / nt;
+    for (let t = 0; t < nt; t += 1) {
+        let r0 = t * chunk;
+        let r1 = r0 + chunk;
+        if (t == nt - 1) { r1 = rows; }
+        let tk = tasks + t * 64;
+        mem_set64(tk, 0, w_ptr);
+        mem_set64(tk, 1, w_type);
+        mem_set64(tk, 2, x_f64);
+        mem_set64(tk, 3, y_f64);
+        mem_set64(tk, 4, r0);
+        mem_set64(tk, 5, r1);
+        mem_set64(tk, 6, cols);
+        mem_set64(handles, t, spawn_thread(_gguf_mv_worker, tk));
+    }
+    for (let t2 = 0; t2 < nt; t2 += 1) {
+        thread_join(mem_get64(handles, t2));
+    }
+    return 0;
+}
+
+# Lock-free worker for multi-threaded 151,936-Vocab LM Head Argmax
+# task[0]=w_base, task[1]=out_type, task[2]=x_f64, task[3]=v0, task[4]=v1, task[5]=nblks_d, task[6]=out_id, task[7]=out_val
+fn _gguf_lm_worker(task) {
+    let w_base   = mem_get64(task, 0);
+    let out_type = mem_get64(task, 1);
+    let x_f64    = mem_get64(task, 2);
+    let v0       = mem_get64(task, 3);
+    let v1       = mem_get64(task, 4);
+    let nblks_d  = mem_get64(task, 5);
+    let row_bytes = nblks_d * 210;
+    if (out_type == 12) { row_bytes = nblks_d * 144; }
+
+    let best_id = v0;
+    let best_val: f64 = f64_from_i(0 - 1000000);
+    for (let v = v0; v < v1; v += 1) {
+        let rp = w_base + v * row_bytes;
+        let acc: f64 = f64_from_i(0);
+        if (out_type == 14) {
+            for (let b = 0; b < nblks_d; b += 1) { acc = f64_add(acc, gguf_q6k_dot_block(rp + b * 210, x_f64, b * 256)); }
+        } else if (out_type == 12) {
+            for (let b = 0; b < nblks_d; b += 1) { acc = f64_add(acc, gguf_q4k_dot_block(rp + b * 144, x_f64, b * 256)); }
+        }
+        if (f64_to_i(f64_mul(f64_sub(acc, best_val), f64_from_i(10000))) > 0) {
+            best_val = acc;
+            best_id = v;
+        }
+    }
+    mem_set64(task, 6, best_id);
+    mem_set64(task, 7, f64_to_i(f64_mul(best_val, f64_from_i(10000))));
+    return 0;
+}
+
+fn gguf_lm_head_argmax_mt(w_base, out_type: int, x_f64, vocab_sz: int, dim: int, nthreads: int, mt_buf) -> int {
+    let nt = nthreads;
+    if (nt < 1) { nt = 1; }
+    if (nt > 16) { nt = 16; }
+    if (vocab_sz < 64) { nt = 1; }
+    let nblks_d = dim / 256;
+    let handles = mt_buf;
+    let tasks   = mt_buf + 16 * 8;
+    let chunk   = vocab_sz / nt;
+
+    if (nt == 1) {
+        let tk = tasks;
+        mem_set64(tk, 0, w_base);
+        mem_set64(tk, 1, out_type);
+        mem_set64(tk, 2, x_f64);
+        mem_set64(tk, 3, 0);
+        mem_set64(tk, 4, vocab_sz);
+        mem_set64(tk, 5, nblks_d);
+        _gguf_lm_worker(tk);
+        return mem_get64(tk, 6);
+    }
+
+    for (let t = 0; t < nt; t += 1) {
+        let v0 = t * chunk;
+        let v1 = v0 + chunk;
+        if (t == nt - 1) { v1 = vocab_sz; }
+        let tk = tasks + t * 64;
+        mem_set64(tk, 0, w_base);
+        mem_set64(tk, 1, out_type);
+        mem_set64(tk, 2, x_f64);
+        mem_set64(tk, 3, v0);
+        mem_set64(tk, 4, v1);
+        mem_set64(tk, 5, nblks_d);
+        mem_set64(handles, t, spawn_thread(_gguf_lm_worker, tk));
+    }
+    let best_id = 0;
+    let best_sc = 0 - 10000000000;
+    for (let t2 = 0; t2 < nt; t2 += 1) {
+        thread_join(mem_get64(handles, t2));
+        let tk2 = tasks + t2 * 64;
+        let cid = mem_get64(tk2, 6);
+        let csc = mem_get64(tk2, 7);
+        if (csc > best_sc) {
+            best_sc = csc;
+            best_id = cid;
+        }
+    }
+    return best_id;
+}
+
+# ==============================================================================
+# FULL 151,936-VOCAB GGUF BPE TOKENIZER ENCODER (262,144-Slot FNV-1a Hash Table)
+# ==============================================================================
+fn gguf_fnv1a_bytes(ptr, off: int, slen: int) -> int {
+    let h = 2166136261;
+    for (let i = 0; i < slen; i += 1) {
+        h = h ^ mem_get8(ptr, off + i);
+        h = (h * 16777619) & 2147483647;
+    }
+    return h;
+}
+
+fn gguf_bytes_eq(p1, o1: int, p2, o2: int, slen: int) -> int {
+    for (let i = 0; i < slen; i += 1) {
+        if (mem_get8(p1, o1 + i) != mem_get8(p2, o2 + i)) { return 0; }
+    }
+    return 1;
+}
+
+# Build 262,144-slot open-addressed hash table (2 MB in arena) over all GGUF tokens
+fn gguf_bpe_build_index(base, tok_offs, tok_lens, vocab_sz: int, htab) -> int {
+    let mask = 262143;
+    for (let z = 0; z < 262144; z += 1) { mem_set64(htab, z, 0 - 1); }
+    for (let tid = 0; tid < vocab_sz; tid += 1) {
+        let off = mem_get64(tok_offs, tid);
+        let tl  = mem_get64(tok_lens, tid);
+        if (tl > 0 && tl <= 32) {
+            let slot = gguf_fnv1a_bytes(base, off, tl) & mask;
+            let probes = 0;
+            while (probes < 64) {
+                let cur = mem_get64(htab, slot);
+                if (cur < 0) {
+                    mem_set64(htab, slot, tid);
+                    break;
+                }
+                slot = (slot + 1) & mask;
+                probes += 1;
+            }
+        }
+    }
+    return 1;
+}
+
+fn gguf_bpe_lookup(base, tok_offs, tok_lens, htab, buf, boff: int, blen: int) -> int {
+    let mask = 262143;
+    let slot = gguf_fnv1a_bytes(buf, boff, blen) & mask;
+    let probes = 0;
+    while (probes < 64) {
+        let tid = mem_get64(htab, slot);
+        if (tid < 0) { return 0 - 1; }
+        let tl = mem_get64(tok_lens, tid);
+        if (tl == blen) {
+            let toff = mem_get64(tok_offs, tid);
+            if (gguf_bytes_eq(base, toff, buf, boff, blen) == 1) { return tid; }
+        }
+        slot = (slot + 1) & mask;
+        probes += 1;
+    }
+    return 0 - 1;
+}
+
+# Encode arbitrary ASCII/UTF-8 text into Qwen2.5 BPE token IDs (greedy longest-match)
+# scratch must be >= 2048 bytes
+fn gguf_bpe_encode(base, tok_offs, tok_lens, htab, text_ptr, tlen: int, scratch, out_toks, max_out: int) -> int {
+    # Step 1: Convert spaces (' ' -> 0xC4 0xA0) and newlines ('\n' -> 0xC4 0x8A)
+    let slen = 0;
+    for (let i = 0; i < tlen && slen < 1900; i += 1) {
+        let c = mem_get8(text_ptr, i);
+        if (c == 32) {
+            mem_set8(scratch, slen, 196);
+            mem_set8(scratch, slen + 1, 160);
+            slen += 2;
+        } else if (c == 10) {
+            mem_set8(scratch, slen, 196);
+            mem_set8(scratch, slen + 1, 138);
+            slen += 2;
+        } else if (c != 13) {
+            mem_set8(scratch, slen, c);
+            slen += 1;
+        }
+    }
+
+    # Step 2: Greedy longest-match over 151,936-token BPE vocabulary
+    let n_out = 0;
+    let pos = 0;
+    while (pos < slen && n_out < max_out) {
+        let max_l = slen - pos;
+        if (max_l > 16) { max_l = 16; }
+        let matched_tid = 0 - 1;
+        let matched_len = 0;
+        let l = max_l;
+        while (l >= 1) {
+            let tid = gguf_bpe_lookup(base, tok_offs, tok_lens, htab, scratch, pos, l);
+            if (tid >= 0) {
+                matched_tid = tid;
+                matched_len = l;
+                break;
+            }
+            l -= 1;
+        }
+        if (matched_tid >= 0) {
+            mem_set64(out_toks, n_out, matched_tid);
+            n_out += 1;
+            pos += matched_len;
+        } else {
+            pos += 1;
+        }
+    }
+    return n_out;
+}

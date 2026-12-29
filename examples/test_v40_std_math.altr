@@ -1,0 +1,30 @@
+import "std_math.altr";
+
+fn main() {
+  print_str("SIN_0="); print_f64(math::sin(0.0)); print_str("\n");
+  print_str("SIN_PI6="); print_f64(math::sin(math::pi() / 6.0)); print_str("\n");
+  print_str("SIN_PI2="); print_f64(math::sin(math::pi() / 2.0)); print_str("\n");
+  print_str("SIN_10="); print_f64(math::sin(10.0)); print_str("\n");
+  print_str("COS_0="); print_f64(math::cos(0.0)); print_str("\n");
+  print_str("COS_PI3="); print_f64(math::cos(math::pi() / 3.0)); print_str("\n");
+  print_str("COS_PI="); print_f64(math::cos(math::pi())); print_str("\n");
+  print_str("TAN_PI4="); print_f64(math::tan(math::pi() / 4.0)); print_str("\n");
+  print_str("TAN_1="); print_f64(math::tan(1.0)); print_str("\n");
+  print_str("EXP_1="); print_f64(math::exp(1.0)); print_str("\n");
+  print_str("EXP_M2="); print_f64(math::exp(-2.0)); print_str("\n");
+  print_str("EXP_5="); print_f64(math::exp(5.0)); print_str("\n");
+  print_str("LN_E="); print_f64(math::ln(math::e())); print_str("\n");
+  print_str("LN_10="); print_f64(math::ln(10.0)); print_str("\n");
+  print_str("LN_025="); print_f64(math::ln(0.25)); print_str("\n");
+  print_str("POW_2_10="); print_f64(math::pow(2.0, 10.0)); print_str("\n");
+  print_str("POW_9_05="); print_f64(math::pow(9.0, 0.5)); print_str("\n");
+  print_str("POW_M2_3="); print_f64(math::pow(-2.0, 3.0)); print_str("\n");
+  print_str("FLOOR_P="); print_f64(math::floor(3.7)); print_str("\n");
+  print_str("FLOOR_N="); print_f64(math::floor(-2.3)); print_str("\n");
+  print_str("CEIL_P="); print_f64(math::ceil(3.1)); print_str("\n");
+  print_str("CEIL_N="); print_f64(math::ceil(-2.3)); print_str("\n");
+  print_str("CLAMP_LO="); print_f64(math::clamp(-5.0, 0.0, 10.0)); print_str("\n");
+  print_str("CLAMP_HI="); print_f64(math::clamp(25.0, 0.0, 10.0)); print_str("\n");
+  print_str("LERP="); print_f64(math::lerp(10.0, 20.0, 0.25)); print_str("\n");
+  return 0;
+}

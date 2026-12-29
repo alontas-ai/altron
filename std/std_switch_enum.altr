@@ -1,0 +1,49 @@
+# ==============================================================================
+# ALTRON v15.0 Module 73: O(1) Switch Jump-Table & Bounds-Checked Slice Helpers
+# Tier-2 Upgrade #5: Clean enum/switch dispatch + safe array[i] slice primitives
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_heap.altr";
+
+# Creates a bounds-checked int64 slice: [0]=data_ptr, [1]=len
+fn bslice_new(os_heap, len: int) -> int {
+    let s = heap_alloc(os_heap, 32);
+    let d = heap_alloc(os_heap, len * 8 + 16);
+    if (s == 0 || d == 0) { return 0; }
+    for (let i = 0; i < len; i += 1) { mem_set64(d, i, 0); }
+    mem_set64(s, 0, d);
+    mem_set64(s, 1, len);
+    return s;
+}
+
+fn bslice_set(s, idx: int, val: int) -> int {
+    let len = mem_get64(s, 1);
+    if (idx < 0 || idx >= len) { return 0; }
+    mem_set64(mem_get64(s, 0), idx, val);
+    return 1;
+}
+
+fn bslice_get(s, idx: int, default_val: int) -> int {
+    let len = mem_get64(s, 1);
+    if (idx < 0 || idx >= len) { return default_val; }
+    return mem_get64(mem_get64(s, 0), idx);
+}
+
+# Creates an O(1) dense switch/enum dispatch table mapping key 0..(max_key-1) -> action_code
+fn jtable_new(os_heap, max_key: int, default_code: int) -> int {
+    let jt = bslice_new(os_heap, max_key);
+    if (jt == 0) { return 0; }
+    for (let i = 0; i < max_key; i += 1) {
+        bslice_set(jt, i, default_code);
+    }
+    return jt;
+}
+
+fn jtable_bind(jt, key: int, action_code: int) -> int {
+    return bslice_set(jt, key, action_code);
+}
+
+fn jtable_match(jt, key: int, default_code: int) -> int {
+    return bslice_get(jt, key, default_code);
+}

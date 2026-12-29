@@ -1,0 +1,49 @@
+# ==============================================================================
+# ALTRON v15.0 Module 56: 4GB VRAM Budget Scheduler & Zero-OOM Layer Splitter
+# Solves Market Gap 3: OOM crashes / slow CPU thrashing on 4GB laptop GPUs
+# Target baseline: ASUS TUF A15 RTX 3050 Laptop GPU (4,095 MB VRAM)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+# Computes exact usable VRAM after Windows DWM + CUDA context safety reserve (MB)
+fn vram_usable_mb(total_vram_mb: int, reserve_mb: int) -> int {
+    let u = total_vram_mb - reserve_mb;
+    if (u < 256) { return 256; }
+    return u;
+}
+
+# Computes KV-cache footprint in MB (rounded up) for given layers, ctx_len, kv_bytes_per_tok_layer
+fn vram_kv_cache_mb(n_layers: int, ctx_len: int, bytes_per_tok_layer: int) -> int {
+    let total_kb = (n_layers * ctx_len * bytes_per_tok_layer) / 1024;
+    return (total_kb + 1023) / 1024;
+}
+
+# Returns exact number of transformer layers to offload to GPU without OOM
+fn vram_plan_gpu_layers(total_vram_mb: int, reserve_mb: int, n_layers: int, model_mb: int, kv_full_mb: int, scratch_mb: int) -> int {
+    let usable = vram_usable_mb(total_vram_mb, reserve_mb);
+    let avail = usable - scratch_mb;
+    if (avail <= 0 || n_layers <= 0) { return 0; }
+    let per_layer_mb = ((model_mb + kv_full_mb) * 1024) / n_layers;
+    if (per_layer_mb <= 0) { return n_layers; }
+    let fit = (avail * 1024) / per_layer_mb;
+    if (fit > n_layers) { fit = n_layers; }
+    if (fit < 0) { fit = 0; }
+    return fit;
+}
+
+# Returns safe max context length (tokens) for a model already placed in VRAM
+fn vram_max_ctx_tokens(total_vram_mb: int, reserve_mb: int, model_mb: int, scratch_mb: int, n_layers: int, bytes_per_tok_layer: int) -> int {
+    let usable = vram_usable_mb(total_vram_mb, reserve_mb);
+    let free_mb = usable - model_mb - scratch_mb;
+    if (free_mb <= 0) { return 0; }
+    let per_tok_bytes = n_layers * bytes_per_tok_layer;
+    if (per_tok_bytes <= 0) { return 0; }
+    return (free_mb * 1048576) / per_tok_bytes;
+}
+
+# Returns 1 if active KV-cache exceeds 85% threshold and should be evicted/compacted
+fn vram_should_evict_kv(used_kv_mb: int, budget_kv_mb: int) -> int {
+    if (budget_kv_mb <= 0) { return 1; }
+    if ((used_kv_mb * 100) >= (budget_kv_mb * 85)) { return 1; }
+    return 0;
+}

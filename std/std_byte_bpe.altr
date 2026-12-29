@@ -1,0 +1,87 @@
+# ==============================================================================
+# ALTRON v21.0 Module 90: Pure-ALTRON Byte-Level BPE Tokenizer
+# Lossless 256-byte base alphabet (0..255, zero <unk> on any UTF-8/code/Hinglish)
+# Ordered greedy merge table + exact round-trip encode/decode
+# 0% Python | 0% HuggingFace | 0% C++ — 100% Pure ALTRON
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+fn bpe_init_table() -> int {
+    # Table layout: [count, reserved, left[256], right[256], merged_id[256]]
+    let tbl = alloc(8192);
+    mem_set64(tbl, 0, 0);
+    return tbl;
+}
+
+fn bpe_add_merge(tbl: int, left_tok: int, right_tok: int, new_id: int) {
+    let cnt = mem_get64(tbl, 0);
+    if (cnt >= 256) { return 0; }
+    mem_set64(tbl, 2 + cnt * 3, left_tok);
+    mem_set64(tbl, 3 + cnt * 3, right_tok);
+    mem_set64(tbl, 4 + cnt * 3, new_id);
+    mem_set64(tbl, 0, cnt + 1);
+    return 0;
+}
+
+fn bpe_encode(tbl: int, in_bytes: int, in_len: int, out_toks: int) -> int {
+    let cur_len = in_len;
+    for (let i = 0; i < in_len; i += 1) {
+        mem_set64(out_toks, i, mem_get8(in_bytes, i) & 255);
+    }
+    let tmp = alloc(in_len * 8 + 64);
+    let nmerges = mem_get64(tbl, 0);
+    for (let m = 0; m < nmerges; m += 1) {
+        let ml = mem_get64(tbl, 2 + m * 3);
+        let mr = mem_get64(tbl, 3 + m * 3);
+        let nid = mem_get64(tbl, 4 + m * 3);
+        let w = 0;
+        let r = 0;
+        while (r < cur_len) {
+            let t0 = mem_get64(out_toks, r);
+            if (r + 1 < cur_len && t0 == ml && mem_get64(out_toks, r + 1) == mr) {
+                mem_set64(tmp, w, nid);
+                w = w + 1;
+                r = r + 2;
+            } else {
+                mem_set64(tmp, w, t0);
+                w = w + 1;
+                r = r + 1;
+            }
+        }
+        for (let k = 0; k < w; k += 1) {
+            mem_set64(out_toks, k, mem_get64(tmp, k));
+        }
+        cur_len = w;
+    }
+    secret_wipe(tmp, in_len * 8 + 64);
+    return cur_len;
+}
+
+fn _bpe_emit_tok(tbl: int, tok: int, out_bytes: int, pos_box: int) {
+    if (tok < 256) {
+        let p = mem_get64(pos_box, 0);
+        mem_set8(out_bytes, p, tok & 255);
+        mem_set64(pos_box, 0, p + 1);
+        return 0;
+    }
+    let nmerges = mem_get64(tbl, 0);
+    for (let m = 0; m < nmerges; m += 1) {
+        if (mem_get64(tbl, 4 + m * 3) == tok) {
+            let ml = mem_get64(tbl, 2 + m * 3);
+            let mr = mem_get64(tbl, 3 + m * 3);
+            _bpe_emit_tok(tbl, ml, out_bytes, pos_box);
+            _bpe_emit_tok(tbl, mr, out_bytes, pos_box);
+            return 0;
+        }
+    }
+    return 0;
+}
+
+fn bpe_decode(tbl: int, toks: int, tok_len: int, out_bytes: int) -> int {
+    let pos_box = alloc(16);
+    mem_set64(pos_box, 0, 0);
+    for (let i = 0; i < tok_len; i += 1) {
+        _bpe_emit_tok(tbl, mem_get64(toks, i), out_bytes, pos_box);
+    }
+    return mem_get64(pos_box, 0);
+}

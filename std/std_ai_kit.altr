@@ -1,0 +1,154 @@
+# ==============================================================================
+# ALTRON v36.0 Module 95: Local AI App Starter Kit (std_ai_kit.altr)
+# High-level Q4_0 AVX2/FMA3 inference, prompt encoder, IEEE-754 argmax & JSON
+# 100% Pure ALTRON v36.0 | 0% Python | 0% C/C++ | 0% PyTorch | 0% libc
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_q4_math.altr";
+
+fn ai_sb_str(dst: int, pos: int, s) -> int {
+    let i = 0;
+    while (1) {
+        let ch = mem_get8(s, i);
+        if (ch == 0) { break; }
+        mem_set8(dst, pos, ch);
+        pos = pos + 1;
+        i = i + 1;
+    }
+    mem_set8(dst, pos, 0);
+    return pos;
+}
+
+fn ai_sb_int(dst: int, pos: int, v: int) -> int {
+    if (v == 0) {
+        mem_set8(dst, pos, 48);
+        mem_set8(dst, pos + 1, 0);
+        return pos + 1;
+    }
+    if (v < 0) {
+        mem_set8(dst, pos, 45);
+        pos = pos + 1;
+        v = 0 - v;
+    }
+    let tmp = alloc(32);
+    let n = 0;
+    while (v > 0) {
+        let d = v % 10;
+        mem_set8(tmp, n, 48 + d);
+        n = n + 1;
+        v = v / 10;
+    }
+    let k = n - 1;
+    while (k >= 0) {
+        mem_set8(dst, pos, mem_get8(tmp, k));
+        pos = pos + 1;
+        k = k - 1;
+    }
+    mem_set8(dst, pos, 0);
+    return pos;
+}
+
+# Converts IEEE-754 f32 raw u32 bits into a signed-monotonic i64 order key
+fn ai_f32_order_key(bits: int) -> int {
+    let u = bits & 4294967295;
+    let sign = (u >>> 31) & 1;
+    if (sign == 1) {
+        return 0 - (u & 2147483647);
+    }
+    return u;
+}
+
+# Allocates handle [0]=W_q4, [1]=x_f32, [2]=y_f32, [3]=classes, [4]=dim
+fn ai_model_alloc(classes: int, dim: int) -> int {
+    let blocks = dim / 32;
+    let w_bytes = classes * blocks * 20;
+    let W_buf = alloc(w_bytes + 64);
+    let x_buf = alloc(dim * 4 + 64);
+    let y_buf = alloc(classes * 4 + 64);
+    q4_fill_deterministic(W_buf, x_buf, classes, dim);
+
+    let h = alloc(64);
+    mem_set64(h, 0, W_buf);
+    mem_set64(h, 1, x_buf);
+    mem_set64(h, 2, y_buf);
+    mem_set64(h, 3, classes);
+    mem_set64(h, 4, dim);
+    return h;
+}
+
+# Deterministic prompt -> f32 feature embedding (exact powers-of-2 scales)
+fn ai_encode_prompt(model: int, prompt) -> int {
+    let x_buf = mem_get64(model, 1);
+    let dim = mem_get64(model, 4);
+    let scales = alloc(32);
+    mem_set64(scales, 0, 1023410176); # 0.03125f
+    mem_set64(scales, 1, 1031798784); # 0.0625f
+    mem_set64(scales, 2, 1040187392); # 0.125f
+    mem_set64(scales, 3, 1048576000); # 0.25f
+
+    let seed = 2166136261;
+    let n = str_len(prompt);
+    for (let j = 0; j < n; j += 1) {
+        let ch = mem_get8(prompt, j) & 255;
+        seed = ((seed ^ ch) * 16777619) & 2147483647;
+    }
+    for (let i = 0; i < dim; i += 1) {
+        seed = (seed * 1103515245 + 12345) & 2147483647;
+        let idx = (seed >> 16) & 3;
+        let xb = mem_get64(scales, idx);
+        if (((seed >> 20) & 1) == 1) { xb = xb ^ 2147483648; }
+        q4_wr32(x_buf, i * 4, xb);
+    }
+    return dim;
+}
+
+# Executes hardware AVX2/FMA3 Q4_0 quantized inference
+fn ai_infer_q4_avx2(model: int) -> int {
+    let W_buf = mem_get64(model, 0);
+    let x_buf = mem_get64(model, 1);
+    let y_buf = mem_get64(model, 2);
+    let classes = mem_get64(model, 3);
+    let dim = mem_get64(model, 4);
+    q4_gemv_cpu_avx2(W_buf, x_buf, y_buf, classes, dim);
+    return classes;
+}
+
+fn ai_logit_bits(model: int, cls: int) -> int {
+    let y_buf = mem_get64(model, 2);
+    return q4_rd32(y_buf, cls * 4) & 4294967295;
+}
+
+fn ai_argmax_f32(model: int) -> int {
+    let y_buf = mem_get64(model, 2);
+    let classes = mem_get64(model, 3);
+    let best_i = 0;
+    let best_k = ai_f32_order_key(q4_rd32(y_buf, 0));
+    for (let r = 1; r < classes; r += 1) {
+        let k = ai_f32_order_key(q4_rd32(y_buf, r * 4));
+        if (k > best_k) {
+            best_k = k;
+            best_i = r;
+        }
+    }
+    return best_i;
+}
+
+fn ai_write_json_report(path, prompt, top_cls: int, top_bits: int, classes: int, dim: int) -> int {
+    let buf = alloc(1024);
+    let p = 0;
+    p = ai_sb_str(buf, p, "{\"engine\":\"ALTRON v36.0 Q4-AVX2\",\"prompt\":\"");
+    p = ai_sb_str(buf, p, prompt);
+    p = ai_sb_str(buf, p, "\",\"classes\":");
+    p = ai_sb_int(buf, p, classes);
+    p = ai_sb_str(buf, p, ",\"dim\":");
+    p = ai_sb_int(buf, p, dim);
+    p = ai_sb_str(buf, p, ",\"top_class\":");
+    p = ai_sb_int(buf, p, top_cls);
+    p = ai_sb_str(buf, p, ",\"top_logit_f32_bits\":");
+    p = ai_sb_int(buf, p, top_bits);
+    p = ai_sb_str(buf, p, "}\n");
+    file_write(path, buf, p);
+    print_str(buf);
+    return p;
+}

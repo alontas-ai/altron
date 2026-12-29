@@ -1,0 +1,104 @@
+// ALTRON Standard Library — std_vec.altr
+// Growable, bounds-checked dynamic vector (2x amortized growth, 0% libc)
+
+namespace vec {
+  fn _alloc_buf(sz) {
+    let k32 = ffi_load("kernel32.dll");
+    if (k32 != 0) {
+      let va = ffi_sym(k32, "VirtualAlloc");
+      if (va != 0) {
+        let p = ffi_call4(va, 0, sz, 12288, 4);
+        if (p != 0) { return p; }
+      }
+    }
+    return alloc(sz);
+  }
+
+  fn _free_buf(ptr) {
+    if (ptr == 0) { return 0; }
+    let k32 = ffi_load("kernel32.dll");
+    if (k32 != 0) {
+      let vf = ffi_sym(k32, "VirtualFree");
+      if (vf != 0) { return ffi_call3(vf, ptr, 0, 32768); }
+    }
+    return 0;
+  }
+
+  // Layout (24 B): [0]=data_ptr, [1]=len, [2]=cap
+  fn new(init_cap) {
+    let c = init_cap;
+    if (c < 4) { c = 4; }
+    let v = alloc(24);
+    mem_set64(v, 0, _alloc_buf(c * 8));
+    mem_set64(v, 1, 0);
+    mem_set64(v, 2, c);
+    return v;
+  }
+
+  fn len(v) { return mem_get64(v, 1); }
+  fn cap(v) { return mem_get64(v, 2); }
+
+  fn push(v, val) {
+    let l = mem_get64(v, 1);
+    let c = mem_get64(v, 2);
+    let d = mem_get64(v, 0);
+    if (l >= c) {
+      let nc = c * 2;
+      if (nc < 4) { nc = 4; }
+      let nd = _alloc_buf(nc * 8);
+      if (nd == 0) { return 0; }
+      for (let i = 0; i < l; i += 1) {
+        mem_set64(nd, i, mem_get64(d, i));
+      }
+      _free_buf(d);
+      d = nd;
+      mem_set64(v, 0, d);
+      mem_set64(v, 2, nc);
+    }
+    mem_set64(d, l, val);
+    mem_set64(v, 1, l + 1);
+    return l + 1;
+  }
+
+  fn pop(v) {
+    let l = mem_get64(v, 1);
+    if (l <= 0) { return 0; }
+    let d = mem_get64(v, 0);
+    mem_set64(v, 1, l - 1);
+    return mem_get64(d, l - 1);
+  }
+
+  fn get(v, idx) {
+    let l = mem_get64(v, 1);
+    if (idx < 0 || idx >= l) { return 0; }
+    return mem_get64(mem_get64(v, 0), idx);
+  }
+
+  fn set(v, idx, val) {
+    let l = mem_get64(v, 1);
+    if (idx < 0 || idx >= l) { return 0; }
+    mem_set64(mem_get64(v, 0), idx, val);
+    return 1;
+  }
+
+  fn clear(v) {
+    mem_set64(v, 1, 0);
+    return 0;
+  }
+
+  fn sum(v) {
+    let l = mem_get64(v, 1);
+    let d = mem_get64(v, 0);
+    let s = 0;
+    for (let i = 0; i < l; i += 1) { s += mem_get64(d, i); }
+    return s;
+  }
+
+  fn destroy(v) {
+    _free_buf(mem_get64(v, 0));
+    mem_set64(v, 0, 0);
+    mem_set64(v, 1, 0);
+    mem_set64(v, 2, 0);
+    return 0;
+  }
+}

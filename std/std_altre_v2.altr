@@ -1,0 +1,180 @@
+# ==============================================================================
+# ALTRON v18.0 Module 84: ALTRE v2.0 Hardened Binary Container & Audit Chain
+# Spec: 128-Byte Authenticated Header (ALTRE20\0) + SHA-256 Header Integrity +
+#       Strict Overflow/Bounds Checks + Chunked RFC 8439 ChaCha20-Poly1305 +
+#       Unique 96-Bit Chunk Nonces + Per-Chunk AAD + Zero-Wipe + Audit Hash Chain
+# 0% OpenSSL | 0% Python | 0% C++ — 100% Pure ALTRON v18.0
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_sha256.altr";
+import "std_chacha20_poly1305.altr";
+
+# Error codes:
+#   0  = ALTRE_OK
+#  -1  = ERR_AUTH_FAILED
+#  -2  = ERR_BOUNDS_OVERFLOW
+
+fn a2v_wr16(buf: int, off: int, v: int) {
+    mem_set8(buf, off, v & 255);
+    mem_set8(buf, off + 1, (v >> 8) & 255);
+}
+
+fn a2v_rd16(buf: int, off: int) -> int {
+    return (mem_get8(buf, off) & 255) | ((mem_get8(buf, off + 1) & 255) << 8);
+}
+
+fn a2v_rd64_le(buf: int, off: int) -> int {
+    let lo = cc_rd32_le(buf, off);
+    let hi = cc_rd32_le(buf, off + 4);
+    return lo | (hi << 32);
+}
+
+fn _altre_compute_hdr_sha256(hdr128: int, out32: int) {
+    let tmp = alloc(96);
+    for (let i = 0; i < 64; i += 1) { mem_set8(tmp, i, mem_get8(hdr128, i) & 255); }
+    for (let i = 0; i < 32; i += 1) { mem_set8(tmp, 64 + i, mem_get8(hdr128, 96 + i) & 255); }
+    let ktab = alloc(512);
+    let wbuf = alloc(512);
+    let blk = alloc(64);
+    sha256_init_k(ktab);
+    sha256_hash(tmp, 96, out32, ktab, wbuf, blk);
+    mem_zero_wipe(tmp, 96);
+}
+
+fn _altre_build_chunk_nonce(salt32: int, chunk_idx: int, nonce12: int) {
+    for (let i = 0; i < 8; i += 1) { mem_set8(nonce12, i, mem_get8(salt32, i) & 255); }
+    cc_wr32_le(nonce12, 8, chunk_idx);
+}
+
+fn _altre_build_chunk_aad(hdr128: int, chunk_idx: int, is_final: int, aad133: int) {
+    for (let i = 0; i < 128; i += 1) { mem_set8(aad133, i, mem_get8(hdr128, i) & 255); }
+    cc_wr32_le(aad133, 128, chunk_idx);
+    mem_set8(aad133, 132, is_final & 1);
+}
+
+# Seals plaintext[0..pt_len-1] into out_container using ALTRE v2.0 chunked AEAD.
+# Returns total container bytes written (or negative error code).
+fn altre_v2_seal(key32: int, salt32: int, artifact_type: int, chunk_size: int, pt: int, pt_len: int, out_buf: int) -> int {
+    if (chunk_size < 4096 || chunk_size > 1048576) { return 0 - 2; }
+    if (pt_len < 0) { return 0 - 2; }
+    let total_chunks = (pt_len + chunk_size - 1) / chunk_size;
+    if (pt_len == 0) { total_chunks = 1; }
+
+    # Zero 128-byte header
+    for (let i = 0; i < 128; i += 1) { mem_set8(out_buf, i, 0); }
+    # Magic "ALTRE20\0"
+    mem_set8(out_buf, 0, 65); mem_set8(out_buf, 1, 76); mem_set8(out_buf, 2, 84);
+    mem_set8(out_buf, 3, 82); mem_set8(out_buf, 4, 69); mem_set8(out_buf, 5, 50);
+    mem_set8(out_buf, 6, 48); mem_set8(out_buf, 7, 0);
+    a2v_wr16(out_buf, 8, 2);             # format_version = 2
+    a2v_wr16(out_buf, 10, artifact_type);
+    cc_wr32_le(out_buf, 12, 1);          # cipher_suite = 1 (ML-KEM-768 + ChaCha20-Poly1305)
+    cc_wr32_le(out_buf, 16, chunk_size);
+    cc_wr32_le(out_buf, 20, total_chunks);
+    cc_wr64_le(out_buf, 24, pt_len);
+    for (let i = 0; i < 32; i += 1) { mem_set8(out_buf, 32 + i, mem_get8(salt32, i) & 255); }
+    _altre_compute_hdr_sha256(out_buf, out_buf + 64);
+
+    let nonce12 = alloc(16);
+    let aad133 = alloc(144);
+    let out_pos = 128;
+    let in_pos = 0;
+    for (let ci = 0; ci < total_chunks; ci += 1) {
+        let clen = pt_len - in_pos;
+        if (clen > chunk_size) { clen = chunk_size; }
+        let is_fin = 0;
+        if (ci == total_chunks - 1) { is_fin = 1; }
+        _altre_build_chunk_nonce(salt32, ci, nonce12);
+        _altre_build_chunk_aad(out_buf, ci, is_fin, aad133);
+        aead_chacha20_poly1305_seal(key32, nonce12, aad133, 133, pt + in_pos, clen, out_buf + out_pos, out_buf + out_pos + clen);
+        out_pos += clen + 16;
+        in_pos += clen;
+    }
+    mem_zero_wipe(nonce12, 16);
+    mem_zero_wipe(aad133, 144);
+    return out_pos;
+}
+
+# Opens & verifies an ALTRE v2.0 container with strict bounds/overflow + constant-time AEAD.
+# Returns plaintext length (>= 0) on success, -1 (ERR_AUTH_FAILED), or -2 (ERR_BOUNDS_OVERFLOW).
+fn altre_v2_open(key32: int, in_buf: int, in_len: int, out_pt: int, max_pt: int) -> int {
+    if (in_len < 128) { return 0 - 2; }
+    # Check magic "ALTRE20\0"
+    if ((mem_get8(in_buf, 0) & 255) != 65 || (mem_get8(in_buf, 1) & 255) != 76 || (mem_get8(in_buf, 2) & 255) != 84 || (mem_get8(in_buf, 3) & 255) != 82 || (mem_get8(in_buf, 4) & 255) != 69 || (mem_get8(in_buf, 5) & 255) != 50 || (mem_get8(in_buf, 6) & 255) != 48 || (mem_get8(in_buf, 7) & 255) != 0) {
+        return 0 - 1;
+    }
+    if (a2v_rd16(in_buf, 8) != 2) { return 0 - 1; }
+
+    # STRICT OVERFLOW & BOUNDS CHECKS BEFORE ANY ALLOCATION OR DECRYPT
+    let chunk_size = cc_rd32_le(in_buf, 16);
+    let total_chunks = cc_rd32_le(in_buf, 20);
+    let pt_len = a2v_rd64_le(in_buf, 24);
+    if (chunk_size < 4096 || chunk_size > 1048576) { return 0 - 2; }
+    if (total_chunks <= 0 || total_chunks > 1048576) { return 0 - 2; }
+    if (max_pt < 0 || max_pt > 1073741824) { return 0 - 2; }
+    if (pt_len < 0 || pt_len > max_pt) { return 0 - 2; }
+    let expect_chunks = (pt_len + chunk_size - 1) / chunk_size;
+    if (pt_len == 0) { expect_chunks = 1; }
+    if (total_chunks != expect_chunks) { return 0 - 2; }
+    let expect_in_len = 128 + pt_len + total_chunks * 16;
+    if (in_len != expect_in_len) { return 0 - 1; }
+
+    # Constant-time Header SHA-256 verification
+    let calc_h = alloc(32);
+    _altre_compute_hdr_sha256(in_buf, calc_h);
+    let hdr_ok = ct_mem_eq(calc_h, in_buf + 64, 32);
+    mem_zero_wipe(calc_h, 32);
+    if (hdr_ok == 0) {
+        mem_zero_wipe(out_pt, max_pt);
+        return 0 - 1;
+    }
+
+    let nonce12 = alloc(16);
+    let aad133 = alloc(144);
+    let in_pos = 128;
+    let out_pos = 0;
+    for (let ci = 0; ci < total_chunks; ci += 1) {
+        let clen = pt_len - out_pos;
+        if (clen > chunk_size) { clen = chunk_size; }
+        let is_fin = 0;
+        if (ci == total_chunks - 1) { is_fin = 1; }
+        _altre_build_chunk_nonce(in_buf + 32, ci, nonce12);
+        _altre_build_chunk_aad(in_buf, ci, is_fin, aad133);
+        let rc = aead_chacha20_poly1305_open(key32, nonce12, aad133, 133, in_buf + in_pos, clen, in_buf + in_pos + clen, out_pt + out_pos);
+        if (rc != 0) {
+            mem_zero_wipe(out_pt, max_pt);
+            mem_zero_wipe(nonce12, 16);
+            mem_zero_wipe(aad133, 144);
+            return 0 - 1;
+        }
+        in_pos += clen + 16;
+        out_pos += clen;
+    }
+    mem_zero_wipe(nonce12, 16);
+    mem_zero_wipe(aad133, 144);
+    return pt_len;
+}
+
+fn altre_close(key_buf: int, key_len: int) -> int {
+    let r = mem_zero_wipe(key_buf, key_len);
+    mem_pin_unlock(key_buf, key_len);
+    return r;
+}
+
+# Tamper-Evident Audit Hash Chain (v2.2: full 64-bit uid & action, 88 bytes):
+# H_i = SHA256(H_{i-1}[32] || u64_le(ts) || u64_le(uid) || u64_le(action) || payload_sha256[32])
+fn altre_audit_step(prev_h32: int, ts: int, uid: int, action: int, payload_h32: int, next_h32: int) {
+    let msg = alloc(88);
+    for (let i = 0; i < 32; i += 1) { mem_set8(msg, i, mem_get8(prev_h32, i) & 255); }
+    cc_wr64_le(msg, 32, ts);
+    cc_wr64_le(msg, 40, uid);
+    cc_wr64_le(msg, 48, action);
+    for (let i = 0; i < 32; i += 1) { mem_set8(msg, 56 + i, mem_get8(payload_h32, i) & 255); }
+    let ktab = alloc(512);
+    let wbuf = alloc(512);
+    let blk = alloc(64);
+    sha256_init_k(ktab);
+    sha256_hash(msg, 88, next_h32, ktab, wbuf, blk);
+    mem_zero_wipe(msg, 88);
+}

@@ -99,10 +99,10 @@ fn main() {
 ```
 
 ## 3. Standard Library (`std/` — 98 MIT-Licensed Modules)
-- **Containers & Memory:** `std_vec.altr`, `std_map.altr`, `std_arena.altr`, `std_str.altr`, `std_sort.altr`, `std_bits.altr`
+- **Containers & Memory:** `std_vec.altr`, `std_map.altr`, `std_arena.altr`, `std_str.altr`, `std_heap.altr`, `std_slab.altr`
 - **Flight Recorder:** `std_trace.altr` (`ALTRC1` binary trace capsules)
-- **OS, Files & Net:** `std_fs.altr`, `std_path.altr`, `std_env.altr`, `std_time.altr`, `std_net.altr`, `std_http.altr`, `std_json.altr`
-- **Cryptography (ALTRE Suite):** SHA-256/512, BLAKE3, ChaCha20-Poly1305, AES-GCM, Argon2id, Ed25519, X25519, Kyber/ML-KEM, Dilithium/ML-DSA modules
+- **OS, Files & Net:** `std_fs.altr`, `std_cli.altr`, `std_thread.altr`, `std_http.altr`, `std_https_api.altr`, `std_json.altr`, `std_csv.altr`
+- **Cryptography (ALTRE Suite):** SHA-256 (`std_sha256`), BLAKE2b + Argon2id (`std_argon2id`), ChaCha20-Poly1305 (`std_chacha20_poly1305`), ML-KEM-768 (`std_pqc_fips`), SLH-DSA-128f (`std_slh_dsa`), system CSPRNG (`std_csprng`)
 
 ## 4. Security Features, Exact Enforcement Rules & Threat Model
 

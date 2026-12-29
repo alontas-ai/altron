@@ -1,0 +1,56 @@
+import "std_arena.altr";
+import "std_vec.altr";
+import "std_map.altr";
+
+fn main() {
+  // 1. Arena O(1) bump + OOM guard + reset reuse + destroy
+  let ar = arena::create(1024);
+  let p1 = arena::alloc_bytes(ar, 100);
+  let p2 = arena::alloc_bytes(ar, 200);
+  let oom = arena::alloc_bytes(ar, 2000);
+  mem_set64(p1, 0, 123456);
+  let used1 = arena::used(ar);
+  arena::reset(ar);
+  let p3 = arena::alloc_bytes(ar, 64);
+  let reused_same = (p3 == p1);
+  arena::destroy(ar);
+
+  // 2. Growable Vec (1000 pushes -> multiple 2x doublings, pop, bounds check, sum)
+  let v = vec::new(4);
+  for (let i = 1; i <= 1000; i += 1) {
+    vec::push(v, i);
+  }
+  let v_len = vec::len(v);
+  let v_cap = vec::cap(v);
+  let v_sum = vec::sum(v); // 1..1000 = 500500
+  let v_last = vec::pop(v);
+  let v_oob = vec::get(v, 9999);
+  vec::destroy(v);
+
+  // 3. Open-addressing HashMap (200 keys -> auto-rehash, update, tombstone del, string keys)
+  let m = map::new(16);
+  for (let k = 0; k < 200; k += 1) {
+    map::set(m, k * 7, k * 100 + 1);
+  }
+  map::set(m, 70, 9999); // update key 70 (k=10)
+  map::del(m, 14);       // delete key 14 (k=2)
+  map::set_str(m, "altron", 41);
+  map::set_str(m, "speed", 1000);
+
+  print_str("ARENA_USED="); print_int(used1);
+  print_str("ARENA_OOM="); print_int(oom);
+  print_str("ARENA_REUSE="); print_int(reused_same);
+  print_str("VEC_LEN="); print_int(v_len);
+  print_str("VEC_CAP="); print_int(v_cap);
+  print_str("VEC_SUM="); print_int(v_sum);
+  print_str("VEC_POP="); print_int(v_last);
+  print_str("VEC_OOB="); print_int(v_oob);
+  print_str("MAP_LEN="); print_int(map::len(m));
+  print_str("MAP_CAP="); print_int(map::cap(m));
+  print_str("MAP_K70="); print_int(map::get(m, 70, -1));
+  print_str("MAP_K14="); print_int(map::get(m, 14, -1));
+  print_str("MAP_K1393="); print_int(map::get(m, 1393, -1)); // k=199 -> 19901
+  print_str("MAP_STR="); print_int(map::get_str(m, "altron", -1));
+  map::destroy(m);
+  return 0;
+}

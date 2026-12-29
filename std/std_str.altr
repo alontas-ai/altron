@@ -1,0 +1,40 @@
+# ALTRON-LANG v5.0 Standard String Library (std_str.altr)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+
+fn str_starts_with(s, pfx) {
+    let plen = str_len(pfx);
+    let slen = str_len(s);
+    if (slen < plen) { return 0; }
+    for (let i = 0; i < plen; i += 1) {
+        if (mem_get8(s, i) != mem_get8(pfx, i)) { return 0; }
+    }
+    return 1;
+}
+
+fn str_count_char(s, ch) {
+    let n = str_len(s);
+    let c = 0;
+    for (let i = 0; i < n; i += 1) {
+        if (mem_get8(s, i) == ch) { c += 1; }
+    }
+    return c;
+}
+
+# Returns a NEW string a+b. The built-in str_cat(dst, src) appends IN PLACE, so it must
+# never be given a string literal as dst (that overwrites the literal pool / crashes).
+fn str_concat(a, b) {
+    let na = str_len(a);
+    let nb = str_len(b);
+    let out = alloc(na + nb + 1);
+    for (let i = 0; i < na; i += 1) { mem_set8(out, i, mem_get8(a, i)); }
+    for (let j = 0; j < nb; j += 1) { mem_set8(out, na + j, mem_get8(b, j)); }
+    mem_set8(out, na + nb, 0);
+    return out;
+}
+
+# Returns a NEW decimal string (the built-in is int_to_str(value, buf)).
+fn int_to_string(n) {
+    let buf = alloc(32);
+    int_to_str(n, buf);
+    return buf;
+}

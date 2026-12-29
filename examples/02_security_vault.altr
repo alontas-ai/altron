@@ -1,0 +1,35 @@
+// ALTRON v1.0 Starter #2: burn fn + ct fn/secret let + transact O(1) rollback
+// Compile: altrc examples/02_security_vault.altr -I std -o vault.exe
+import "std_arena.altr";
+
+burn fn derive_once(seed) {
+    let k = seed ^ 1515870810;
+    return k;
+}
+
+ct fn select_key(primary, backup, use_primary) {
+    secret let k = primary;
+    return ct_select(use_primary, k, backup);
+}
+
+fn main() {
+    let once = derive_once(12345);
+    let chosen = select_key(once, 999, 1);
+
+    let a = arena::create(4096);
+    let rolled_back = 0;
+    transact (a) {
+        let tmp = arena::alloc_bytes(a, 128);
+        mem_set64(tmp, 0, chosen);
+        abort;
+    } on_abort {
+        rolled_back = 1;
+    }
+
+    print_str("VAULT_KEY="); print_int(chosen);
+    print_str(" ROLLBACK="); print_int(rolled_back);
+    print_str(" ARENA_USED="); print_int(arena::used(a));
+    print_str("\n");
+    arena::destroy(a);
+    return 0;
+}

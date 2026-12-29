@@ -1,0 +1,30 @@
+struct Point { x, y }
+struct Box { w, h, x, y }
+
+let p: Point = alloc(sizeof(Point));
+let b: Box = alloc(sizeof(Box));
+p.x = 10;
+p.y = 20;
+b.w = 100;
+b.h = 200;
+b.x = 77;
+b.y = 88;
+p.x += 5;
+b.x += 3;
+
+let hex_s = "\x41\x4c\x54\x52\x4f\x4e";
+let ch_a = '\x41';
+let esc_s = "\e[32mOK\e[0m";
+
+print_str("HEX_STR="); print_str(hex_s); print_str("\n");
+print_str("CHAR_A="); print_int(ch_a); print_str("\n");
+print_str("ESC_BYTE0="); print_int(mem_get8(esc_s, 0)); print_str("\n");
+print_str("P_X="); print_int(p.x); print_str(" P_Y="); print_int(p.y); print_str("\n");
+print_str("B_W="); print_int(b.w); print_str(" B_X="); print_int(b.x); print_str(" B_Y="); print_int(b.y); print_str("\n");
+
+if (p.x == 15 && p.y == 20 && b.w == 100 && b.x == 80 && b.y == 88 && ch_a == 65 && mem_get8(esc_s, 0) == 27 && mem_get8(hex_s, 0) == 65 && mem_get8(hex_s, 5) == 78) {
+    print_str("[TEST 1 PASS] Scoped structs + hex escapes verified!\n");
+} else {
+    print_str("[TEST 1 FAIL]\n");
+    exit_proc(1);
+}

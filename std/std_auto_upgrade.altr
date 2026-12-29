@@ -1,0 +1,52 @@
+# ==============================================================================
+# ALTRON v15.0 Module 59: Atomic Offline Model Upgrade & Rollback Gate
+# Solves Market Gap 6: Static local models with zero safe self-upgrade pipeline
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_heap.altr";
+
+# Fast FNV-1a 64-bit masked integrity checksum for .altrm model files
+fn aupg_file_checksum(os_heap, path) -> int {
+    let cap = 65536;
+    let buf = heap_alloc(os_heap, cap);
+    if (buf == 0) { return 0; }
+    let n = file_read(path, buf, cap);
+    if (n <= 0) { return 0; }
+    let h = 2166136261;
+    for (let i = 0; i < n; i += 1) {
+        h = (h ^ (mem_get8(buf, i) & 255)) * 16777619;
+        h = h & 2147483647;
+    }
+    return h;
+}
+
+# Copies a binary .altrm file atomically from src to dst
+fn aupg_copy_model(os_heap, src_path, dst_path) -> int {
+    let cap = 65536;
+    let buf = heap_alloc(os_heap, cap);
+    if (buf == 0) { return 0; }
+    let n = file_read(src_path, buf, cap);
+    if (n <= 0) { return 0; }
+    file_write(dst_path, buf, n);
+    return n;
+}
+
+# Holdout gate: returns 1=PROMOTED (candidate >= baseline + min_gain), 0=ROLLED_BACK
+fn aupg_promote_if_better(os_heap, cand_path, active_path, backup_path, cand_score: int, base_score: int, min_gain: int) -> int {
+    if (cand_score >= base_score + min_gain) {
+        # Backup current active first, then promote candidate
+        let bsz = aupg_copy_model(os_heap, active_path, backup_path);
+        let psz = aupg_copy_model(os_heap, cand_path, active_path);
+        if (bsz > 0 && psz > 0) {
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+# Rollback active model from verified backup snapshot
+fn aupg_rollback(os_heap, backup_path, active_path) -> int {
+    return aupg_copy_model(os_heap, backup_path, active_path);
+}

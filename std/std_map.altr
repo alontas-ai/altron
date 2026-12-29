@@ -1,0 +1,185 @@
+// ALTRON Standard Library — std_map.altr
+// Open-addressing HashMap with 2x auto-rehash, tombstones & FNV-1a string keys (0% libc)
+
+namespace map {
+  fn _alloc_zero(sz) {
+    let p = 0;
+    let k32 = ffi_load("kernel32.dll");
+    if (k32 != 0) {
+      let va = ffi_sym(k32, "VirtualAlloc");
+      if (va != 0) { p = ffi_call4(va, 0, sz, 12288, 4); }
+    }
+    if (p == 0) { p = alloc(sz); }
+    for (let i = 0; i < sz; i += 1) { mem_set8(p, i, 0); }
+    return p;
+  }
+
+  fn _free(ptr) {
+    if (ptr == 0) { return 0; }
+    let k32 = ffi_load("kernel32.dll");
+    if (k32 != 0) {
+      let vf = ffi_sym(k32, "VirtualFree");
+      if (vf != 0) { return ffi_call3(vf, ptr, 0, 32768); }
+    }
+    return 0;
+  }
+
+  fn hash_i64(k) {
+    let x = k ^ (k >>> 33);
+    x = x * 11400714819323198485;
+    x = x ^ (x >>> 29);
+    if (x < 0) { x = 0 - x; }
+    return x;
+  }
+
+  fn hash_str(s) {
+    let h = 2166136261;
+    let i = 0;
+    while (mem_get8(s, i) != 0) {
+      h = ((h ^ mem_get8(s, i)) * 16777619) & 4294967295;
+      i += 1;
+    }
+    return h;
+  }
+
+  // Layout (48 B): [0]=keys, [1]=vals, [2]=states(1B each), [3]=cap(pow2), [4]=len, [5]=used (live + tombstones)
+  fn new(init_cap) {
+    let c = 16;
+    while (c < init_cap) { c = c * 2; }
+    let m = alloc(48);
+    mem_set64(m, 0, _alloc_zero(c * 8));
+    mem_set64(m, 1, _alloc_zero(c * 8));
+    mem_set64(m, 2, _alloc_zero(c));
+    mem_set64(m, 3, c);
+    mem_set64(m, 4, 0);
+    mem_set64(m, 5, 0);
+    return m;
+  }
+
+  fn len(m) { return mem_get64(m, 4); }
+  fn cap(m) { return mem_get64(m, 3); }
+
+  fn _insert_raw(keys, vals, states, cap, key, val) {
+    let mask = cap - 1;
+    let idx = hash_i64(key) & mask;
+    let first_tomb = -1;
+    for (let step = 0; step < cap; step += 1) {
+      let st = mem_get8(states, idx);
+      if (st == 0) {
+        let dst = idx;
+        if (first_tomb >= 0) { dst = first_tomb; }
+        mem_set64(keys, dst, key);
+        mem_set64(vals, dst, val);
+        mem_set8(states, dst, 1);
+        if (first_tomb >= 0) { return 2; } // inserted, reusing a tombstone
+        return 1; // inserted into a never-used slot
+      }
+      if (st == 1 && mem_get64(keys, idx) == key) {
+        mem_set64(vals, idx, val);
+        return 0; // updated existing
+      }
+      if (st == 2 && first_tomb < 0) { first_tomb = idx; }
+      idx = (idx + 1) & mask;
+    }
+    return 0;
+  }
+
+  fn _rehash(m) {
+    let oc = mem_get64(m, 3);
+    let ok = mem_get64(m, 0);
+    let ov = mem_get64(m, 1);
+    let os = mem_get64(m, 2);
+    // Grow only when really full; otherwise rebuild at the same size to drop tombstones
+    let nc = oc;
+    if ((mem_get64(m, 4) + 1) * 10 > oc * 3) { nc = oc * 2; }
+    let nk = _alloc_zero(nc * 8);
+    let nv = _alloc_zero(nc * 8);
+    let ns = _alloc_zero(nc);
+    for (let i = 0; i < oc; i += 1) {
+      if (mem_get8(os, i) == 1) {
+        _insert_raw(nk, nv, ns, nc, mem_get64(ok, i), mem_get64(ov, i));
+      }
+    }
+    _free(ok); _free(ov); _free(os);
+    mem_set64(m, 0, nk);
+    mem_set64(m, 1, nv);
+    mem_set64(m, 2, ns);
+    mem_set64(m, 3, nc);
+    mem_set64(m, 5, mem_get64(m, 4));
+    return 0;
+  }
+
+  fn set(m, key, val) {
+    let c = mem_get64(m, 3);
+    // Count tombstones too: without free slots, probes degrade and inserts get lost
+    if ((mem_get64(m, 5) + 1) * 10 > c * 6) { _rehash(m); }
+    let r = _insert_raw(mem_get64(m, 0), mem_get64(m, 1), mem_get64(m, 2), mem_get64(m, 3), key, val);
+    if (r == 0) { return 0; }
+    mem_set64(m, 4, mem_get64(m, 4) + 1);
+    if (r == 1) { mem_set64(m, 5, mem_get64(m, 5) + 1); }
+    return 1;
+  }
+
+  fn get(m, key, def_val) {
+    let c = mem_get64(m, 3);
+    let keys = mem_get64(m, 0);
+    let vals = mem_get64(m, 1);
+    let states = mem_get64(m, 2);
+    let mask = c - 1;
+    let idx = hash_i64(key) & mask;
+    for (let step = 0; step < c; step += 1) {
+      let st = mem_get8(states, idx);
+      if (st == 0) { return def_val; }
+      if (st == 1 && mem_get64(keys, idx) == key) { return mem_get64(vals, idx); }
+      idx = (idx + 1) & mask;
+    }
+    return def_val;
+  }
+
+  fn has(m, key) {
+    let c = mem_get64(m, 3);
+    let keys = mem_get64(m, 0);
+    let states = mem_get64(m, 2);
+    let mask = c - 1;
+    let idx = hash_i64(key) & mask;
+    for (let step = 0; step < c; step += 1) {
+      let st = mem_get8(states, idx);
+      if (st == 0) { return 0; }
+      if (st == 1 && mem_get64(keys, idx) == key) { return 1; }
+      idx = (idx + 1) & mask;
+    }
+    return 0;
+  }
+
+  fn del(m, key) {
+    let c = mem_get64(m, 3);
+    let keys = mem_get64(m, 0);
+    let states = mem_get64(m, 2);
+    let mask = c - 1;
+    let idx = hash_i64(key) & mask;
+    for (let step = 0; step < c; step += 1) {
+      let st = mem_get8(states, idx);
+      if (st == 0) { return 0; }
+      if (st == 1 && mem_get64(keys, idx) == key) {
+        mem_set8(states, idx, 2); // tombstone
+        mem_set64(m, 4, mem_get64(m, 4) - 1);
+        return 1;
+      }
+      idx = (idx + 1) & mask;
+    }
+    return 0;
+  }
+
+  fn set_str(m, s, val) { return set(m, hash_str(s), val); }
+  fn get_str(m, s, def_val) { return get(m, hash_str(s), def_val); }
+  fn has_str(m, s) { return has(m, hash_str(s)); }
+
+  fn destroy(m) {
+    _free(mem_get64(m, 0));
+    _free(mem_get64(m, 1));
+    _free(mem_get64(m, 2));
+    mem_set64(m, 3, 0);
+    mem_set64(m, 4, 0);
+    return 0;
+  }
+}

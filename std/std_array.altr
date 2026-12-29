@@ -1,0 +1,78 @@
+# ============================================================================
+# ALTRON v4.0 Standard Library: std_array.altr
+# Bounds-Checked Typed Arrays (i64 & f64) with Stack-Trace Fault Reporting
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ============================================================================
+
+import "std_vmem.altr";
+import "std_trace.altr";
+
+struct TypedArray {
+    data
+    len
+    elem_type
+    oob_faults
+}
+
+# ts: a trace::create() handle to also record the fault in, or 0 for none
+fn _array_fault(ts, msg, line_no) {
+    print_str(msg); print_str(" at line "); print_int(line_no);
+    if (ts != 0) { trace::log(ts, 900, line_no); }
+    return 0;
+}
+
+fn array_new_i64(arena, n: int) {
+    let a = alloc(sizeof(TypedArray));
+    a.data = arena_alloc(arena, n * 8);
+    a.len = n;
+    a.elem_type = 1;
+    a.oob_faults = 0;
+    return a;
+}
+
+fn array_new_f64(arena, n: int) {
+    let a = alloc(sizeof(TypedArray));
+    a.data = arena_alloc(arena, n * 8);
+    a.len = n;
+    a.elem_type = 3;
+    a.oob_faults = 0;
+    return a;
+}
+
+fn array_set_i64(a, idx: int, val: int, ts, line_no: int) -> int {
+    if (idx < 0 || idx >= a.len) {
+        a.oob_faults = a.oob_faults + 1;
+        _array_fault(ts, "BoundsCheckError: array_set_i64 index out of range", line_no);
+        return -1;
+    }
+    mem_set64(a.data, idx, val);
+    return 0;
+}
+
+fn array_get_i64(a, idx: int, ts, line_no: int) -> int {
+    if (idx < 0 || idx >= a.len) {
+        a.oob_faults = a.oob_faults + 1;
+        _array_fault(ts, "BoundsCheckError: array_get_i64 index out of range", line_no);
+        return 0;
+    }
+    return mem_get64(a.data, idx);
+}
+
+fn array_set_f64(a, idx: int, val: f64, ts, line_no: int) -> int {
+    if (idx < 0 || idx >= a.len) {
+        a.oob_faults = a.oob_faults + 1;
+        _array_fault(ts, "BoundsCheckError: array_set_f64 index out of range", line_no);
+        return -1;
+    }
+    mem_set64(a.data, idx, val);
+    return 0;
+}
+
+fn array_get_f64(a, idx: int, ts, line_no: int) -> f64 {
+    if (idx < 0 || idx >= a.len) {
+        a.oob_faults = a.oob_faults + 1;
+        _array_fault(ts, "BoundsCheckError: array_get_f64 index out of range", line_no);
+        return 0.0;
+    }
+    return f64_add(mem_get64(a.data, idx), 0.0);
+}

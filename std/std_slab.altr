@@ -1,0 +1,72 @@
+# ==============================================================================
+# ALTRON v11.0 Module 36: O(1) Intrusive Free-List Slab Allocator (True alloc/free)
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Zero-fragmentation true alloc/free for 24/7 resident Alontas AI OS daemons
+# ==============================================================================
+# Header layout (8 qwords = 64 B):
+#   [0] = backing buffer base ptr
+#   [1] = slot_size (aligned to 8 bytes, min 16)
+#   [2] = capacity (total slots)
+#   [3] = bump_cursor (next never-used slot index)
+#   [4] = free_head (pointer to head of O(1) intrusive free list, or 0)
+#   [5] = live_count (currently allocated slots)
+#   [6] = reused_count (allocations satisfied from free list)
+#   [7] = peak_live (max simultaneous live slots)
+
+fn slab_create(slot_bytes: int, capacity: int) -> int {
+    let ssz = slot_bytes;
+    if (ssz < 16) { ssz = 16; }
+    let rem = ssz % 8;
+    if (rem != 0) { ssz = ssz + (8 - rem); }
+    let hdr = alloc(64);
+    let pool = alloc(ssz * capacity);
+    mem_set64(hdr, 0, pool);
+    mem_set64(hdr, 1, ssz);
+    mem_set64(hdr, 2, capacity);
+    mem_set64(hdr, 3, 0);
+    mem_set64(hdr, 4, 0);
+    mem_set64(hdr, 5, 0);
+    mem_set64(hdr, 6, 0);
+    mem_set64(hdr, 7, 0);
+    return hdr;
+}
+
+fn slab_alloc(sb) -> int {
+    let fh = mem_get64(sb, 4);
+    let ptr = 0;
+    if (fh != 0) {
+        ptr = fh;
+        let next_free = mem_get64(fh, 0);
+        mem_set64(sb, 4, next_free);
+        mem_set64(sb, 6, mem_get64(sb, 6) + 1);
+    } else {
+        let bump = mem_get64(sb, 3);
+        let cap = mem_get64(sb, 2);
+        if (bump >= cap) { return 0; }
+        let base = mem_get64(sb, 0);
+        let ssz = mem_get64(sb, 1);
+        ptr = base + bump * ssz;
+        mem_set64(sb, 3, bump + 1);
+    }
+    let live = mem_get64(sb, 5) + 1;
+    mem_set64(sb, 5, live);
+    if (live > mem_get64(sb, 7)) {
+        mem_set64(sb, 7, live);
+    }
+    return ptr;
+}
+
+fn slab_free(sb, ptr: int) -> int {
+    if (ptr == 0) { return 0; }
+    let fh = mem_get64(sb, 4);
+    mem_set64(ptr, 0, fh);
+    mem_set64(sb, 4, ptr);
+    let live = mem_get64(sb, 5);
+    if (live > 0) { mem_set64(sb, 5, live - 1); }
+    return 1;
+}
+
+fn slab_live(sb) -> int { return mem_get64(sb, 5); }
+fn slab_reused(sb) -> int { return mem_get64(sb, 6); }
+fn slab_peak(sb) -> int { return mem_get64(sb, 7); }
+fn slab_bumped(sb) -> int { return mem_get64(sb, 3); }

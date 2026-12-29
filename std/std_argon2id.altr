@@ -1,0 +1,406 @@
+# ==============================================================================
+# ALTRON v18.0 Module 85: RFC 5869 HKDF-SHA256 + RFC 7693 BLAKE2b +
+#                         RFC 9106 Argon2id Memory-Hard KDF + Password Policy
+# 0% OpenSSL | 0% Python | 0% C++ — 100% Pure ALTRON v18.0
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ==============================================================================
+
+import "std_sha256.altr";
+import "std_csprng.altr";
+import "std_alloc_core.altr";
+
+fn a2k_u64(hi: int, lo: int) -> int {
+    return ((hi & 4294967295) << 32) | (lo & 4294967295);
+}
+
+fn a2k_rotr64(x: int, n: int) -> int {
+    return (x >>> n) | (x << (64 - n));
+}
+
+fn a2k_rd64_le(buf: int, off: int) -> int {
+    let lo = (mem_get8(buf, off) & 255) | ((mem_get8(buf, off + 1) & 255) << 8) | ((mem_get8(buf, off + 2) & 255) << 16) | ((mem_get8(buf, off + 3) & 255) << 24);
+    let hi = (mem_get8(buf, off + 4) & 255) | ((mem_get8(buf, off + 5) & 255) << 8) | ((mem_get8(buf, off + 6) & 255) << 16) | ((mem_get8(buf, off + 7) & 255) << 24);
+    return (lo & 4294967295) | ((hi & 4294967295) << 32);
+}
+
+fn a2k_wr64_le(buf: int, off: int, v: int) {
+    for (let i = 0; i < 8; i += 1) {
+        mem_set8(buf, off + i, (v >>> (i * 8)) & 255);
+    }
+}
+
+fn a2k_wr32_le(buf: int, off: int, v: int) {
+    mem_set8(buf, off, v & 255);
+    mem_set8(buf, off + 1, (v >>> 8) & 255);
+    mem_set8(buf, off + 2, (v >>> 16) & 255);
+    mem_set8(buf, off + 3, (v >>> 24) & 255);
+}
+
+# ------------------------------------------------------------------------------
+# 1. Password Strength Policy Gate (len >= 12, >= 3 char classes)
+# Returns 0 on PASS, -3 (ERR_WEAK_PASSWORD) on weak password
+# ------------------------------------------------------------------------------
+fn argon2_check_password_policy(pass: int, plen: int) -> int {
+    if (plen < 12) { return 0 - 3; }
+    let has_up = 0; let has_lo = 0; let has_dg = 0; let has_sy = 0;
+    for (let i = 0; i < plen; i += 1) {
+        let c = mem_get8(pass, i) & 255;
+        if (c >= 65 && c <= 90) { has_up = 1; }
+        else if (c >= 97 && c <= 122) { has_lo = 1; }
+        else if (c >= 48 && c <= 57) { has_dg = 1; }
+        else if (c >= 33 && c <= 126) { has_sy = 1; }
+    }
+    if (has_up + has_lo + has_dg + has_sy < 3) { return 0 - 3; }
+    return 0;
+}
+
+# ------------------------------------------------------------------------------
+# 2. HMAC-SHA256 & RFC 5869 HKDF-SHA256 (Extract + Expand)
+# ------------------------------------------------------------------------------
+fn hmac_sha256(key: int, klen: int, msg: int, mlen: int, out32: int) {
+    let ktab = alloc(512);
+    let wbuf = alloc(512);
+    let blk = alloc(64);
+    sha256_init_k(ktab);
+
+    let kpad = alloc(64);
+    for (let i = 0; i < 64; i += 1) { mem_set8(kpad, i, 0); }
+    if (klen > 64) {
+        sha256_hash(key, klen, kpad, ktab, wbuf, blk);
+    } else {
+        for (let i = 0; i < klen; i += 1) { mem_set8(kpad, i, mem_get8(key, i) & 255); }
+    }
+
+    let ibuf = alloc(64 + mlen + 16);
+    for (let i = 0; i < 64; i += 1) { mem_set8(ibuf, i, (mem_get8(kpad, i) ^ 54) & 255); }
+    for (let i = 0; i < mlen; i += 1) { mem_set8(ibuf, 64 + i, mem_get8(msg, i) & 255); }
+    let inner = alloc(32);
+    sha256_hash(ibuf, 64 + mlen, inner, ktab, wbuf, blk);
+
+    let obuf = alloc(96);
+    for (let i = 0; i < 64; i += 1) { mem_set8(obuf, i, (mem_get8(kpad, i) ^ 92) & 255); }
+    for (let i = 0; i < 32; i += 1) { mem_set8(obuf, 64 + i, mem_get8(inner, i) & 255); }
+    sha256_hash(obuf, 96, out32, ktab, wbuf, blk);
+
+    mem_zero_wipe(kpad, 64);
+    mem_zero_wipe(inner, 32);
+    mem_zero_wipe(ibuf, 64 + mlen);
+    mem_zero_wipe(obuf, 96);
+}
+
+fn hkdf_sha256_extract(salt: int, slen: int, ikm: int, ikmlen: int, prk32: int) {
+    if (salt == 0 || slen <= 0) {
+        let z = alloc(32);
+        for (let i = 0; i < 32; i += 1) { mem_set8(z, i, 0); }
+        hmac_sha256(z, 32, ikm, ikmlen, prk32);
+    } else {
+        hmac_sha256(salt, slen, ikm, ikmlen, prk32);
+    }
+}
+
+fn hkdf_sha256_expand(prk32: int, info: int, ilen: int, okm: int, L: int) {
+    if (L <= 0 || L > 8160) { return; }
+    let t = alloc(32);
+    let inp = alloc(32 + ilen + 4);
+    let pos = 0;
+    let ctr = 1;
+    while (pos < L) {
+        let n = 0;
+        if (ctr > 1) {
+            for (let i = 0; i < 32; i += 1) { mem_set8(inp, n, mem_get8(t, i) & 255); n += 1; }
+        }
+        for (let i = 0; i < ilen; i += 1) { mem_set8(inp, n, mem_get8(info, i) & 255); n += 1; }
+        mem_set8(inp, n, ctr & 255); n += 1;
+        hmac_sha256(prk32, 32, inp, n, t);
+        let take = L - pos;
+        if (take > 32) { take = 32; }
+        for (let i = 0; i < take; i += 1) { mem_set8(okm, pos + i, mem_get8(t, i) & 255); }
+        pos += take;
+        ctr += 1;
+    }
+    mem_zero_wipe(t, 32);
+    mem_zero_wipe(inp, 32 + ilen + 4);
+}
+
+# ------------------------------------------------------------------------------
+# 3. RFC 7693 BLAKE2b (Unkeyed, 1..64 byte digest, 100% Pure 64-bit ARX)
+# ------------------------------------------------------------------------------
+fn _b2b_g(v: int, a: int, b: int, c: int, d: int, x: int, y: int) {
+    let va = mem_get64(v, a); let vb = mem_get64(v, b);
+    let vc = mem_get64(v, c); let vd = mem_get64(v, d);
+    va = va + vb + x; vd = a2k_rotr64(vd ^ va, 32);
+    vc = vc + vd;     vb = a2k_rotr64(vb ^ vc, 24);
+    va = va + vb + y; vd = a2k_rotr64(vd ^ va, 16);
+    vc = vc + vd;     vb = a2k_rotr64(vb ^ vc, 63);
+    mem_set64(v, a, va); mem_set64(v, b, vb);
+    mem_set64(v, c, vc); mem_set64(v, d, vd);
+}
+
+fn _b2b_init_sigma(sig: int) {
+    let s0 = "0123456789abcdef";
+    # 10 rows x 16 indices packed as hex nibbles (160 chars)
+    let tbl = "0123456789abcdefea489fd61c02b753b8c052fdae3671947931dcbe265a40f8905724afe1bc683d2c6a0b834d75fe19c51fed4a0763928bdb7ec13950f4862a6fe9b308c2d714a5a2847615fb9e3cd0";
+    for (let i = 0; i < 160; i += 1) {
+        let ch = mem_get8(tbl, i) & 255;
+        let v = ch - 48;
+        if (ch >= 97) { v = ch - 87; }
+        mem_set8(sig, i, v);
+    }
+}
+
+fn _b2b_compress(h: int, blk: int, t_lo: int, is_last: int, iv: int, sig: int, v: int, m: int) {
+    for (let i = 0; i < 8; i += 1) {
+        mem_set64(v, i, mem_get64(h, i));
+        mem_set64(v, i + 8, mem_get64(iv, i));
+    }
+    mem_set64(v, 12, mem_get64(v, 12) ^ t_lo);
+    if (is_last != 0) { mem_set64(v, 14, mem_get64(v, 14) ^ (0 - 1)); }
+    for (let i = 0; i < 16; i += 1) { mem_set64(m, i, a2k_rd64_le(blk, i * 8)); }
+
+    for (let r = 0; r < 12; r += 1) {
+        let sr = (r % 10) * 16;
+        _b2b_g(v, 0, 4,  8, 12, mem_get64(m, mem_get8(sig, sr + 0) & 15),  mem_get64(m, mem_get8(sig, sr + 1) & 15));
+        _b2b_g(v, 1, 5,  9, 13, mem_get64(m, mem_get8(sig, sr + 2) & 15),  mem_get64(m, mem_get8(sig, sr + 3) & 15));
+        _b2b_g(v, 2, 6, 10, 14, mem_get64(m, mem_get8(sig, sr + 4) & 15),  mem_get64(m, mem_get8(sig, sr + 5) & 15));
+        _b2b_g(v, 3, 7, 11, 15, mem_get64(m, mem_get8(sig, sr + 6) & 15),  mem_get64(m, mem_get8(sig, sr + 7) & 15));
+        _b2b_g(v, 0, 5, 10, 15, mem_get64(m, mem_get8(sig, sr + 8) & 15),  mem_get64(m, mem_get8(sig, sr + 9) & 15));
+        _b2b_g(v, 1, 6, 11, 12, mem_get64(m, mem_get8(sig, sr + 10) & 15), mem_get64(m, mem_get8(sig, sr + 11) & 15));
+        _b2b_g(v, 2, 7,  8, 13, mem_get64(m, mem_get8(sig, sr + 12) & 15), mem_get64(m, mem_get8(sig, sr + 13) & 15));
+        _b2b_g(v, 3, 4,  9, 14, mem_get64(m, mem_get8(sig, sr + 14) & 15), mem_get64(m, mem_get8(sig, sr + 15) & 15));
+    }
+    for (let i = 0; i < 8; i += 1) {
+        mem_set64(h, i, mem_get64(h, i) ^ mem_get64(v, i) ^ mem_get64(v, i + 8));
+    }
+}
+
+fn blake2b_hash(data: int, nbytes: int, out: int, outlen: int) {
+    if (outlen < 1 || outlen > 64) { return; }
+    let iv = alloc(64);
+    mem_set64(iv, 0, a2k_u64(1779033703, 4089235720));
+    mem_set64(iv, 1, a2k_u64(3144134277, 2227873595));
+    mem_set64(iv, 2, a2k_u64(1013904242, 4271175723));
+    mem_set64(iv, 3, a2k_u64(2773480762, 1595750129));
+    mem_set64(iv, 4, a2k_u64(1359893119, 2917565137));
+    mem_set64(iv, 5, a2k_u64(2600822924, 725511199));
+    mem_set64(iv, 6, a2k_u64(528734635,  4215389547));
+    mem_set64(iv, 7, a2k_u64(1541459225, 327033209));
+
+    let h = alloc(64);
+    for (let i = 0; i < 8; i += 1) { mem_set64(h, i, mem_get64(iv, i)); }
+    mem_set64(h, 0, mem_get64(h, 0) ^ (16842752 | (outlen & 255))); # 0x01010000 ^ outlen
+
+    let sig = alloc(160);
+    _b2b_init_sigma(sig);
+    let v = alloc(128);
+    let m = alloc(128);
+    let blk = alloc(128);
+
+    let pos = 0;
+    while (nbytes - pos > 128) {
+        for (let i = 0; i < 128; i += 1) { mem_set8(blk, i, mem_get8(data, pos + i) & 255); }
+        pos += 128;
+        _b2b_compress(h, blk, pos, 0, iv, sig, v, m);
+    }
+    let rem = nbytes - pos;
+    for (let i = 0; i < 128; i += 1) { mem_set8(blk, i, 0); }
+    for (let i = 0; i < rem; i += 1) { mem_set8(blk, i, mem_get8(data, pos + i) & 255); }
+    _b2b_compress(h, blk, nbytes, 1, iv, sig, v, m);
+
+    let out64 = alloc(64);
+    for (let i = 0; i < 8; i += 1) { a2k_wr64_le(out64, i * 8, mem_get64(h, i)); }
+    for (let i = 0; i < outlen; i += 1) { mem_set8(out, i, mem_get8(out64, i) & 255); }
+    mem_zero_wipe(h, 64); mem_zero_wipe(v, 128); mem_zero_wipe(m, 128); mem_zero_wipe(blk, 128);
+}
+
+# ------------------------------------------------------------------------------
+# 4. RFC 9106 Argon2id Memory-Hard KDF (p=1, configurable m_kib & t_cost)
+# ------------------------------------------------------------------------------
+fn _a2_hprime(inp: int, inlen: int, out: int, outlen: int) {
+    let tmp = alloc(inlen + 8);
+    a2k_wr32_le(tmp, 0, outlen);
+    for (let i = 0; i < inlen; i += 1) { mem_set8(tmp, 4 + i, mem_get8(inp, i) & 255); }
+    if (outlen <= 64) {
+        blake2b_hash(tmp, inlen + 4, out, outlen);
+    } else {
+        let v = alloc(64);
+        blake2b_hash(tmp, inlen + 4, v, 64);
+        for (let i = 0; i < 32; i += 1) { mem_set8(out, i, mem_get8(v, i) & 255); }
+        let pos = 32;
+        while (outlen - pos > 64) {
+            blake2b_hash(v, 64, v, 64);
+            for (let i = 0; i < 32; i += 1) { mem_set8(out, pos + i, mem_get8(v, i) & 255); }
+            pos += 32;
+        }
+        let rem = outlen - pos;
+        blake2b_hash(v, 64, out + pos, rem);
+        mem_zero_wipe(v, 64);
+    }
+    mem_zero_wipe(tmp, inlen + 8);
+}
+
+fn _a2_gb(blk: int, a: int, b: int, c: int, d: int) {
+    let va = mem_get64(blk, a); let vb = mem_get64(blk, b);
+    let vc = mem_get64(blk, c); let vd = mem_get64(blk, d);
+    let m1 = (va & 4294967295) * (vb & 4294967295);
+    va = va + vb + (m1 << 1); vd = a2k_rotr64(vd ^ va, 32);
+    let m2 = (vc & 4294967295) * (vd & 4294967295);
+    vc = vc + vd + (m2 << 1); vb = a2k_rotr64(vb ^ vc, 24);
+    let m3 = (va & 4294967295) * (vb & 4294967295);
+    va = va + vb + (m3 << 1); vd = a2k_rotr64(vd ^ va, 16);
+    let m4 = (vc & 4294967295) * (vd & 4294967295);
+    vc = vc + vd + (m4 << 1); vb = a2k_rotr64(vb ^ vc, 63);
+    mem_set64(blk, a, va); mem_set64(blk, b, vb);
+    mem_set64(blk, c, vc); mem_set64(blk, d, vd);
+}
+
+# BlaMka permutation over 8 pairs of words: pair m lives at (k + m*s, k + m*s + 1).
+# Rows use s=2, columns use s=16 (the compiler allows at most 16 parameters per function).
+fn _a2_p(b: int, k: int, s: int) {
+    let i0 = k;            let i1 = i0 + 1;
+    let i2 = k + s;        let i3 = i2 + 1;
+    let i4 = k + 2 * s;    let i5 = i4 + 1;
+    let i6 = k + 3 * s;    let i7 = i6 + 1;
+    let i8 = k + 4 * s;    let i9 = i8 + 1;
+    let i10 = k + 5 * s;   let i11 = i10 + 1;
+    let i12 = k + 6 * s;   let i13 = i12 + 1;
+    let i14 = k + 7 * s;   let i15 = i14 + 1;
+    _a2_gb(b, i0, i4,  i8, i12); _a2_gb(b, i1, i5,  i9, i13);
+    _a2_gb(b, i2, i6, i10, i14); _a2_gb(b, i3, i7, i11, i15);
+    _a2_gb(b, i0, i5, i10, i15); _a2_gb(b, i1, i6, i11, i12);
+    _a2_gb(b, i2, i7,  i8, i13); _a2_gb(b, i3, i4,  i9, i14);
+}
+
+fn _a2_compress(x_blk: int, y_blk: int, out_blk: int, xor_mode: int, r_tmp: int, z_tmp: int) {
+    for (let i = 0; i < 128; i += 1) {
+        let v = mem_get64(x_blk, i) ^ mem_get64(y_blk, i);
+        mem_set64(r_tmp, i, v);
+        mem_set64(z_tmp, i, v);
+    }
+    # Row-wise P
+    for (let r = 0; r < 8; r += 1) {
+        let k = r * 16;
+        _a2_p(z_tmp, k, 2);
+    }
+    # Column-wise P
+    for (let c = 0; c < 8; c += 1) {
+        let k = c * 2;
+        _a2_p(z_tmp, k, 16);
+    }
+    for (let i = 0; i < 128; i += 1) {
+        let res = mem_get64(r_tmp, i) ^ mem_get64(z_tmp, i);
+        if (xor_mode != 0) { res = res ^ mem_get64(out_blk, i); }
+        mem_set64(out_blk, i, res);
+    }
+}
+
+# Memory-Hard Argon2id (p=1, m_kib >= 8, t_cost >= 1) using pinned VirtualAlloc + full zero-wipe!
+fn argon2id_derive(pass: int, plen: int, salt: int, slen: int, m_kib: int, t_cost: int, out_tag: int, tag_len: int) -> int {
+    let q = (m_kib / 4) * 4;
+    if (q < 8) { q = 8; }
+    let arena_bytes = q * 1024;
+    let mem = valloc(arena_bytes);
+    if (mem == 0) { return 0 - 1; }
+    mem_pin_lock(mem, arena_bytes);
+
+    # H0 = BLAKE2b-64(p=1 || tag_len || m_kib || t_cost || v=0x13 || y=2 || plen || pass || slen || salt || 0 || 0)
+    let h0_in = alloc(64 + plen + slen);
+    let o = 0;
+    a2k_wr32_le(h0_in, o, 1); o += 4;
+    a2k_wr32_le(h0_in, o, tag_len); o += 4;
+    a2k_wr32_le(h0_in, o, m_kib); o += 4;
+    a2k_wr32_le(h0_in, o, t_cost); o += 4;
+    a2k_wr32_le(h0_in, o, 19); o += 4; # v = 0x13
+    a2k_wr32_le(h0_in, o, 2); o += 4;  # y = 2 (Argon2id)
+    a2k_wr32_le(h0_in, o, plen); o += 4;
+    for (let i = 0; i < plen; i += 1) { mem_set8(h0_in, o, mem_get8(pass, i) & 255); o += 1; }
+    a2k_wr32_le(h0_in, o, slen); o += 4;
+    for (let i = 0; i < slen; i += 1) { mem_set8(h0_in, o, mem_get8(salt, i) & 255); o += 1; }
+    a2k_wr32_le(h0_in, o, 0); o += 4;
+    a2k_wr32_le(h0_in, o, 0); o += 4;
+
+    let h0 = alloc(72);
+    blake2b_hash(h0_in, o, h0, 64);
+
+    # Initialize B[0] and B[1]
+    a2k_wr32_le(h0, 64, 0); a2k_wr32_le(h0, 68, 0);
+    _a2_hprime(h0, 72, mem, 1024);
+    a2k_wr32_le(h0, 64, 1); a2k_wr32_le(h0, 68, 0);
+    _a2_hprime(h0, 72, mem + 1024, 1024);
+
+    let r_tmp = valloc(1024);
+    let z_tmp = valloc(1024);
+    let zero_blk = valloc(1024);
+    let inp_blk = valloc(1024);
+    let mid_blk = valloc(1024);
+    let addr_blk = valloc(1024);
+    for (let zi = 0; zi < 128; zi += 1) { mem_set64(zero_blk, zi, 0); }
+    let seg_len = q / 4;
+
+    # Exact RFC 9106 4-Slice Argon2id (p=1): GenerateAddresses + IndexAlpha
+    for (let pass_i = 0; pass_i < t_cost; pass_i += 1) {
+        let xor_m = 0;
+        if (pass_i > 0) { xor_m = 1; }
+        for (let sl = 0; sl < 4; sl += 1) {
+            let data_indep = 0;
+            if (pass_i == 0 && sl < 2) { data_indep = 1; }
+            let addr_ctr = 0;
+            let start_idx = 0;
+            if (pass_i == 0 && sl == 0) { start_idx = 2; }
+            let have_addr = 0;
+            for (let idx = start_idx; idx < seg_len; idx += 1) {
+                let cur = sl * seg_len + idx;
+                let prev = cur - 1;
+                if (prev < 0) { prev = q - 1; }
+                let j1 = 0;
+                if (data_indep == 1) {
+                    if ((idx % 128) == 0 || have_addr == 0) {
+                        addr_ctr += 1;
+                        have_addr = 1;
+                        for (let zi = 0; zi < 128; zi += 1) { mem_set64(inp_blk, zi, 0); }
+                        mem_set64(inp_blk, 0, pass_i);
+                        mem_set64(inp_blk, 1, 0);
+                        mem_set64(inp_blk, 2, sl);
+                        mem_set64(inp_blk, 3, q);
+                        mem_set64(inp_blk, 4, t_cost);
+                        mem_set64(inp_blk, 5, 2);
+                        mem_set64(inp_blk, 6, addr_ctr);
+                        _a2_compress(zero_blk, inp_blk, mid_blk, 0, r_tmp, z_tmp);
+                        _a2_compress(zero_blk, mid_blk, addr_blk, 0, r_tmp, z_tmp);
+                    }
+                    j1 = mem_get64(addr_blk, idx % 128) & 4294967295;
+                } else {
+                    j1 = mem_get64(mem + prev * 1024, 0) & 4294967295;
+                }
+                let W = 0;
+                if (pass_i == 0) {
+                    if (sl == 0) { W = idx - 1; }
+                    else { W = sl * seg_len + idx - 1; }
+                } else {
+                    W = q - seg_len + idx - 1;
+                }
+                let x = (j1 * j1) >>> 32;
+                let yy = (W * x) >>> 32;
+                let zz = W - 1 - yy;
+                let start_pos = 0;
+                if (pass_i > 0 && sl < 3) { start_pos = (sl + 1) * seg_len; }
+                let ref_idx = (start_pos + zz) % q;
+                _a2_compress(mem + prev * 1024, mem + ref_idx * 1024, mem + cur * 1024, xor_m, r_tmp, z_tmp);
+            }
+        }
+    }
+    mem_zero_wipe(inp_blk, 1024); mem_zero_wipe(mid_blk, 1024); mem_zero_wipe(addr_blk, 1024);
+    vfree(zero_blk); vfree(inp_blk); vfree(mid_blk); vfree(addr_blk);
+
+    _a2_hprime(mem + (q - 1) * 1024, 1024, out_tag, tag_len);
+
+    # Zero-wipe ALL sensitive memory & unlock before VirtualFree
+    mem_zero_wipe(h0_in, 64 + plen + slen);
+    mem_zero_wipe(h0, 72);
+    mem_zero_wipe(r_tmp, 1024);
+    mem_zero_wipe(z_tmp, 1024);
+    vfree(r_tmp); vfree(z_tmp);
+    mem_zero_wipe(mem, arena_bytes);
+    mem_pin_unlock(mem, arena_bytes);
+    vfree(mem);
+    return 0;
+}

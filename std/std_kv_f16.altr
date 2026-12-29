@@ -1,0 +1,52 @@
+# ============================================================================
+# ALTRON-LANG v6.0 STANDARD LIBRARY: std_kv_f16.altr (Module 27)
+# 4096-Token Compact 16-Bit KV Cache (4x smaller than f64, 8x larger than 512)
+# Uses signed 16-bit Q4.11 fixed-point packing (range [-16.0, +15.999], 2B/elem)
+# 100% Pure ALTRON v6.0 | 0% Python | 0% C/C++ | 0% External Libs
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ============================================================================
+
+# Pack scaled integer value (v_milli = real_value * 1024) into signed 16-bit slot
+fn kv16_pack_milli(v_milli: int) -> int {
+    let c = v_milli;
+    if (c < (0 - 32767)) { c = 0 - 32767; }
+    if (c > 32767) { c = 32767; }
+    return c & 65535;
+}
+
+# Unpack 16-bit slot back to signed milli-scaled integer
+fn kv16_unpack_milli(u16v: int) -> int {
+    let v = u16v & 65535;
+    if (v >= 32768) { return v - 65536; }
+    return v;
+}
+
+fn kv16_store_at(buf, elem_idx: int, v_milli: int) -> int {
+    let p = kv16_pack_milli(v_milli);
+    let boff = elem_idx * 2;
+    mem_set8(buf, boff, p & 255);
+    mem_set8(buf, boff + 1, (p >> 8) & 255);
+    return 2;
+}
+
+fn kv16_load_at(buf, elem_idx: int) -> int {
+    let boff = elem_idx * 2;
+    let lo = mem_get8(buf, boff) & 255;
+    let hi = mem_get8(buf, boff + 1) & 255;
+    return kv16_unpack_milli(lo | (hi << 8));
+}
+
+# Computes byte offset for [layer, pos, dim_idx] in a max_seq=4096 KV cache
+fn kv16_elem_index(layer: int, pos: int, max_seq: int, kv_dim: int, d: int) -> int {
+    return ((layer * max_seq) + pos) * kv_dim + d;
+}
+
+# Returns total bytes needed for compact 16-bit KV cache (K + V)
+fn kv16_calc_bytes(n_layers: int, max_seq: int, kv_dim: int) -> int {
+    return n_layers * max_seq * kv_dim * 2 * 2;
+}
+
+# Returns total bytes the old f64 KV cache would have needed (for compression ratio proof)
+fn kv64_calc_bytes(n_layers: int, max_seq: int, kv_dim: int) -> int {
+    return n_layers * max_seq * kv_dim * 8 * 2;
+}

@@ -1,0 +1,45 @@
+# ALTRON v2 Standard Library: std_debug.altr
+# Assertions, Structured Diagnostics & Deterministic SHA-256 Trace Receipts
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+
+fn assert_eq(got, exp, label) {
+    if (got == exp) {
+        print_str("  [PASS] ");
+        print_str(label);
+        print_str(" = ");
+        print_int(got);
+        print_str("\n");
+        return 1;
+    } else {
+        print_str("  [FAIL] ");
+        print_str(label);
+        print_str(" got=");
+        print_int(got);
+        print_str(" exp=");
+        print_int(exp);
+        print_str("\n");
+        return 0;
+    }
+}
+
+fn assert_true(cond, label) {
+    if (cond != 0) {
+        print_str("  [PASS] ");
+        print_str(label);
+        print_str("\n");
+        return 1;
+    } else {
+        print_str("  [FAIL] ");
+        print_str(label);
+        print_str("\n");
+        return 0;
+    }
+}
+
+fn debug_receipt(tag) {
+    let h = sha256_hex(tag);
+    print_str("  [SHA-256 RECEIPT] ");
+    print_str(h);
+    print_str("\n");
+    return 0;
+}

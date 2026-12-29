@@ -1,0 +1,30 @@
+// ALTRON v1.0 Starter #3: Embedded Model Bytes + Capability-Seal + Budget + Resilient Demo
+// Run:     altr run examples\03_offline_ai_sealed.altr
+// Audit:   altr audit examples\03_offline_ai_sealed.exe
+// The model path is relative to the folder the compiler runs in; "altr run" uses this file's folder.
+cap [no_net, no_fs, no_exec];
+embed_model "sample_brain.l158" as brain;
+
+budget(cycles=5000000) fn score_weights(n) {
+    let acc = 0;
+    let i = 0;
+    while (i < n) {
+        acc = acc + mem_get8(brain, i);
+        i = i + 1;
+    }
+    return acc;
+}
+
+resilient fn safe_norm(total, denom) {
+    return total / denom;
+}
+
+fn main() {
+    let s = score_weights(brain_len);
+    print_str("BRAIN_BYTES="); print_int(brain_len);
+    print_str(" SCORE="); print_int(s);
+    print_str(" SAFE_DIV="); print_int(safe_norm(s, 4));
+    print_str(" SAFE_ZERO="); print_int(safe_norm(s, 0));
+    print_str("\n");
+    return 0;
+}

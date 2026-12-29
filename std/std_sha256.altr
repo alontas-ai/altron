@@ -1,0 +1,230 @@
+# ============================================================================
+# ALTRON-LANG v5.1 STANDARD LIBRARY: std_sha256.altr (Module 26)
+# Real NIST FIPS 180-4 SHA-256 Hash Engine (100% Pure ALTRON)
+# 0% Python, 0% C++, 0% OpenSSL, 0% External Libs
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# ============================================================================
+
+fn sha256_mask32(x: int) -> int {
+    return x & 4294967295;
+}
+
+fn sha256_rotr(x: int, n: int) -> int {
+    let v = x & 4294967295;
+    return ((v >> n) | (v << (32 - n))) & 4294967295;
+}
+
+fn sha256_init_k(k_tab) -> int {
+    mem_set64(k_tab, 0, 1116352408);
+    mem_set64(k_tab, 1, 1899447441);
+    mem_set64(k_tab, 2, 3049323471);
+    mem_set64(k_tab, 3, 3921009573);
+    mem_set64(k_tab, 4, 961987163);
+    mem_set64(k_tab, 5, 1508970993);
+    mem_set64(k_tab, 6, 2453635748);
+    mem_set64(k_tab, 7, 2870763221);
+    mem_set64(k_tab, 8, 3624381080);
+    mem_set64(k_tab, 9, 310598401);
+    mem_set64(k_tab, 10, 607225278);
+    mem_set64(k_tab, 11, 1426881987);
+    mem_set64(k_tab, 12, 1925078388);
+    mem_set64(k_tab, 13, 2162078206);
+    mem_set64(k_tab, 14, 2614888103);
+    mem_set64(k_tab, 15, 3248222580);
+    mem_set64(k_tab, 16, 3835390401);
+    mem_set64(k_tab, 17, 4022224774);
+    mem_set64(k_tab, 18, 264347078);
+    mem_set64(k_tab, 19, 604807628);
+    mem_set64(k_tab, 20, 770255983);
+    mem_set64(k_tab, 21, 1249150122);
+    mem_set64(k_tab, 22, 1555081692);
+    mem_set64(k_tab, 23, 1996064986);
+    mem_set64(k_tab, 24, 2554220882);
+    mem_set64(k_tab, 25, 2821834349);
+    mem_set64(k_tab, 26, 2952996808);
+    mem_set64(k_tab, 27, 3210313671);
+    mem_set64(k_tab, 28, 3336571891);
+    mem_set64(k_tab, 29, 3584528711);
+    mem_set64(k_tab, 30, 113926993);
+    mem_set64(k_tab, 31, 338241895);
+    mem_set64(k_tab, 32, 666307205);
+    mem_set64(k_tab, 33, 773529912);
+    mem_set64(k_tab, 34, 1294757372);
+    mem_set64(k_tab, 35, 1396182291);
+    mem_set64(k_tab, 36, 1695183700);
+    mem_set64(k_tab, 37, 1986661051);
+    mem_set64(k_tab, 38, 2177026350);
+    mem_set64(k_tab, 39, 2456956037);
+    mem_set64(k_tab, 40, 2730485921);
+    mem_set64(k_tab, 41, 2820302411);
+    mem_set64(k_tab, 42, 3259730800);
+    mem_set64(k_tab, 43, 3345764771);
+    mem_set64(k_tab, 44, 3516065817);
+    mem_set64(k_tab, 45, 3600352804);
+    mem_set64(k_tab, 46, 4094571909);
+    mem_set64(k_tab, 47, 275423344);
+    mem_set64(k_tab, 48, 430227734);
+    mem_set64(k_tab, 49, 506948616);
+    mem_set64(k_tab, 50, 659060556);
+    mem_set64(k_tab, 51, 883997877);
+    mem_set64(k_tab, 52, 958139571);
+    mem_set64(k_tab, 53, 1322822218);
+    mem_set64(k_tab, 54, 1537002063);
+    mem_set64(k_tab, 55, 1747873779);
+    mem_set64(k_tab, 56, 1955562222);
+    mem_set64(k_tab, 57, 2024104815);
+    mem_set64(k_tab, 58, 2227730452);
+    mem_set64(k_tab, 59, 2361852424);
+    mem_set64(k_tab, 60, 2428436474);
+    mem_set64(k_tab, 61, 2756734187);
+    mem_set64(k_tab, 62, 3204031479);
+    mem_set64(k_tab, 63, 3329325298);
+    return 64;
+}
+
+fn sha256_get_u32_be(buf, off: int) -> int {
+    let b0 = mem_get8(buf, off) & 255;
+    let b1 = mem_get8(buf, off + 1) & 255;
+    let b2 = mem_get8(buf, off + 2) & 255;
+    let b3 = mem_get8(buf, off + 3) & 255;
+    return ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) & 4294967295;
+}
+
+fn sha256_put_u32_be(buf, off: int, val: int) -> int {
+    mem_set8(buf, off, (val >> 24) & 255);
+    mem_set8(buf, off + 1, (val >> 16) & 255);
+    mem_set8(buf, off + 2, (val >> 8) & 255);
+    mem_set8(buf, off + 3, val & 255);
+    return 4;
+}
+
+# Computes SHA-256 of data[0..nbytes-1] into out_digest (32 bytes).
+# k_tab: 512 bytes (64 x u64), w_buf: 512 bytes (64 x u64), blk: 64 bytes scratch.
+fn sha256_hash(data, nbytes: int, out_digest, k_tab, w_buf, blk) -> int {
+    let h0 = 1779033703;
+    let h1 = 3144134277;
+    let h2 = 1013904242;
+    let h3 = 2773480762;
+    let h4 = 1359893119;
+    let h5 = 2600822924;
+    let h6 = 528734635;
+    let h7 = 1541459225;
+    let total_bits = nbytes * 8;
+    let full_blocks = nbytes / 64;
+    let rem = nbytes - (full_blocks * 64);
+    let extra_blocks = 1;
+    if (rem >= 56) { extra_blocks = 2; }
+    let nblocks = full_blocks + extra_blocks;
+    let bi = 0;
+    while (bi < nblocks) {
+        let base = bi * 64;
+        let j = 0;
+        while (j < 64) {
+            let pos = base + j;
+            if (pos < nbytes) {
+                mem_set8(blk, j, mem_get8(data, pos) & 255);
+            } else {
+                if (pos == nbytes) {
+                    mem_set8(blk, j, 128);
+                } else {
+                    mem_set8(blk, j, 0);
+                }
+            }
+            j += 1;
+        }
+        if (bi == (nblocks - 1)) {
+            sha256_put_u32_be(blk, 56, (total_bits >> 32) & 4294967295);
+            sha256_put_u32_be(blk, 60, total_bits & 4294967295);
+        }
+        let t = 0;
+        while (t < 16) {
+            mem_set64(w_buf, t, sha256_get_u32_be(blk, t * 4));
+            t += 1;
+        }
+        while (t < 64) {
+            let w15 = mem_get64(w_buf, t - 15);
+            let w2 = mem_get64(w_buf, t - 2);
+            let s0 = (sha256_rotr(w15, 7) ^ sha256_rotr(w15, 18) ^ (w15 >> 3)) & 4294967295;
+            let s1 = (sha256_rotr(w2, 17) ^ sha256_rotr(w2, 19) ^ (w2 >> 10)) & 4294967295;
+            let wt = (mem_get64(w_buf, t - 16) + s0 + mem_get64(w_buf, t - 7) + s1) & 4294967295;
+            mem_set64(w_buf, t, wt);
+            t += 1;
+        }
+        let a = h0; let b = h1; let c = h2; let d = h3;
+        let e = h4; let f = h5; let g = h6; let h = h7;
+        t = 0;
+        while (t < 64) {
+            let S1 = (sha256_rotr(e, 6) ^ sha256_rotr(e, 11) ^ sha256_rotr(e, 25)) & 4294967295;
+            let ch = ((e & f) ^ ((e ^ 4294967295) & g)) & 4294967295;
+            let temp1 = (h + S1 + ch + mem_get64(k_tab, t) + mem_get64(w_buf, t)) & 4294967295;
+            let S0 = (sha256_rotr(a, 2) ^ sha256_rotr(a, 13) ^ sha256_rotr(a, 22)) & 4294967295;
+            let maj = ((a & b) ^ (a & c) ^ (b & c)) & 4294967295;
+            let temp2 = (S0 + maj) & 4294967295;
+            h = g; g = f; f = e;
+            e = (d + temp1) & 4294967295;
+            d = c; c = b; b = a;
+            a = (temp1 + temp2) & 4294967295;
+            t += 1;
+        }
+        h0 = (h0 + a) & 4294967295;
+        h1 = (h1 + b) & 4294967295;
+        h2 = (h2 + c) & 4294967295;
+        h3 = (h3 + d) & 4294967295;
+        h4 = (h4 + e) & 4294967295;
+        h5 = (h5 + f) & 4294967295;
+        h6 = (h6 + g) & 4294967295;
+        h7 = (h7 + h) & 4294967295;
+        bi += 1;
+    }
+    sha256_put_u32_be(out_digest, 0, h0);
+    sha256_put_u32_be(out_digest, 4, h1);
+    sha256_put_u32_be(out_digest, 8, h2);
+    sha256_put_u32_be(out_digest, 12, h3);
+    sha256_put_u32_be(out_digest, 16, h4);
+    sha256_put_u32_be(out_digest, 20, h5);
+    sha256_put_u32_be(out_digest, 24, h6);
+    sha256_put_u32_be(out_digest, 28, h7);
+    return 32;
+}
+
+fn sha256_eq(a, b) -> int {
+    let diff = 0;
+    let i = 0;
+    while (i < 32) {
+        diff = diff | ((mem_get8(a, i) & 255) ^ (mem_get8(b, i) & 255));
+        i += 1;
+    }
+    if (diff == 0) { return 1; }
+    return 0;
+}
+
+fn sha256_hex_nibble(v: int, out_buf, pos: int) -> int {
+    let n = v & 15;
+    if (n < 10) { mem_set8(out_buf, pos, 48 + n); } else { mem_set8(out_buf, pos, 87 + n); }
+    return 1;
+}
+
+fn sha256_to_hex(digest, hex_buf) -> int {
+    let i = 0;
+    while (i < 32) {
+        let byte_v = mem_get8(digest, i) & 255;
+        sha256_hex_nibble(byte_v >> 4, hex_buf, i * 2);
+        sha256_hex_nibble(byte_v, hex_buf, (i * 2) + 1);
+        i += 1;
+    }
+    mem_set8(hex_buf, 64, 0);
+    return 64;
+}
+
+fn sha256_print(digest, hex_buf) -> int {
+    sha256_to_hex(digest, hex_buf);
+    print_str(hex_buf);
+    return 64;
+}
+
+fn sha256_file(path: str, out_digest, file_buf, max_bytes: int, k_tab, w_buf, blk) -> int {
+    let n = file_read(path, file_buf, max_bytes);
+    if (n <= 0) { return 0 - 1; }
+    sha256_hash(file_buf, n, out_digest, k_tab, w_buf, blk);
+    return n;
+}

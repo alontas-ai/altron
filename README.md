@@ -4,13 +4,27 @@
 
 ALTRON compiles directly to standalone **Win64 PE64** executables (3-section layout: `.text` 256 KB, `.rdata`, and `.text2` 1 MB = 960 KB code + 64 KB string pool, zero `msvcrt.dll`) and cross-compiles static **Linux x86-64 ELF64** binaries (`--target=linux`). The compiler bootstraps itself to a **4-generation bit-exact fixed-point** under our documented build environment and ships with **153/153 passing CI assertions** and **98 MIT-licensed standard library modules**.
 
-## 1-Line Windows Install (PowerShell)
+## Windows Install
+
+Download the release `.zip`, then **verify it before running anything**:
 
 ```powershell
-irm https://raw.githubusercontent.com/alontas-ai/altron/main/web_install.ps1 | iex
+# check the download matches the SHA-256 published on the release page
+Get-FileHash .\ALTRON_v1_0_DevKit.zip -Algorithm SHA256
+# then extract and, from the extracted folder, run:
+.\install_altron.bat
 ```
 
-`web_install.ps1` verifies the downloaded archive's pinned **SHA-256 checksum** before extracting, installs `altr`, `altrc.exe`, `altr_pkg.exe`, 98 `std_*.altr` modules, the VS Code `.vsix` extension, and a starter workspace at `Desktop\ALTRON_Starter`. *(Note: compiler binaries are currently unsigned, so Windows SmartScreen or Defender may display a standard unknown-publisher warning until Authenticode signing is added in a future release.)*
+`install_altron.bat` installs `altr`, `altrc.exe`, `altr_pkg.exe`, the 98 `std_*.altr` modules, the VS Code `.vsix` extension, and a starter workspace at `Desktop\ALTRON_Starter`.
+
+> The old `irm ... | iex` one-liner is no longer recommended: piping a web script straight into PowerShell runs code before you can read it, which is risky in general and is exactly the pattern SmartScreen warns about. Download, verify the hash, then run.
+
+### A note on Windows Defender / SmartScreen
+The compiler binaries are **not yet code-signed**, so Defender and SmartScreen may warn about an
+`unknown publisher`. That is expected for any new, unsigned executable. The honest fixes are on our
+side (code signing and cleaning up the binaries) — see [`DEFENDER.md`](DEFENDER.md). As a user, the
+right response is to **verify the SHA-256 above and scan the file on
+[virustotal.com](https://www.virustotal.com)** before trusting it — not to disable Defender.
 
 ## 30-Second Verification
 

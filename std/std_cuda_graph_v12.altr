@@ -1,0 +1,67 @@
+# ==============================================================================
+# ALTRON v12.0 Module 37: Direct nvcuda.dll CUDA Graph Capture & Replay Engine
+# Copyright (c) 2026 Alok Bhardwaj / Alontas AI (@alontas_ai). All Rights Reserved.
+# Collapses 200+ per-token cuLaunchKernel calls into 1 single cuGraphLaunch()!
+# ==============================================================================
+
+fn cug_init(cg_st) -> int {
+    mem_set64(cg_st, 0, 0);
+    let h_cu = ffi_load("nvcuda.dll");
+    if (h_cu == 0) { return 0; }
+    mem_set64(cg_st, 1, ffi_sym(h_cu, "cuStreamCreate"));
+    mem_set64(cg_st, 2, ffi_sym(h_cu, "cuStreamBeginCapture_v2"));
+    mem_set64(cg_st, 3, ffi_sym(h_cu, "cuStreamEndCapture"));
+    mem_set64(cg_st, 4, ffi_sym(h_cu, "cuGraphInstantiate_v2"));
+    mem_set64(cg_st, 5, ffi_sym(h_cu, "cuGraphLaunch"));
+    mem_set64(cg_st, 6, ffi_sym(h_cu, "cuGraphDestroy"));
+    mem_set64(cg_st, 7, ffi_sym(h_cu, "cuStreamSynchronize"));
+    if (mem_get64(cg_st, 1) == 0 || mem_get64(cg_st, 5) == 0) { return 0; }
+
+    let box = alloc(64);
+    if (ffi_call2(mem_get64(cg_st, 1), box, 0) != 0) { return 0; }
+    mem_set64(cg_st, 8, mem_get64(box, 0));   # CUstream
+    mem_set64(cg_st, 9, 0);                   # CUgraph
+    mem_set64(cg_st, 10, 0);                  # CUgraphExec
+    mem_set64(cg_st, 11, 0);                  # replay_count
+    mem_set64(cg_st, 0, 1);
+    return 1;
+}
+
+fn cug_begin_capture(cg_st) -> int {
+    if (mem_get64(cg_st, 0) == 0) { return 0; }
+    let fn_beg = mem_get64(cg_st, 2);
+    let strm = mem_get64(cg_st, 8);
+    if (fn_beg == 0 || strm == 0) { return 0; }
+    let r = ffi_call2(fn_beg, strm, 0);
+    if (r == 0) { return 1; }
+    return 0;
+}
+
+fn cug_end_and_instantiate(cg_st) -> int {
+    if (mem_get64(cg_st, 0) == 0) { return 0; }
+    let fn_end = mem_get64(cg_st, 3);
+    let fn_inst = mem_get64(cg_st, 4);
+    let strm = mem_get64(cg_st, 8);
+    if (fn_end == 0 || fn_inst == 0 || strm == 0) { return 0; }
+    let g_box = alloc(32);
+    if (ffi_call2(fn_end, strm, g_box) != 0) { return 0; }
+    let graph = mem_get64(g_box, 0);
+    mem_set64(cg_st, 9, graph);
+    let ge_box = alloc(32);
+    if (ffi_call5(fn_inst, ge_box, graph, 0, 0, 0) != 0) { return 0; }
+    mem_set64(cg_st, 10, mem_get64(ge_box, 0));
+    return 1;
+}
+
+fn cug_replay(cg_st) -> int {
+    if (mem_get64(cg_st, 0) == 0) { return 0; }
+    let fn_lch = mem_get64(cg_st, 5);
+    let fn_syn = mem_get64(cg_st, 7);
+    let gexec = mem_get64(cg_st, 10);
+    let strm = mem_get64(cg_st, 8);
+    if (fn_lch == 0 || gexec == 0) { return 0; }
+    if (ffi_call2(fn_lch, gexec, strm) != 0) { return 0; }
+    if (fn_syn != 0) { ffi_call1(fn_syn, strm); }
+    mem_set64(cg_st, 11, mem_get64(cg_st, 11) + 1);
+    return 1;
+}
