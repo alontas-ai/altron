@@ -12,6 +12,7 @@ fn main() -> int {
 
     let ring = ring_create(16);
     let bufs = alloc(8 * 4096);
+    let fd = ring_open("ring_data.bin");
 
     ffi_call1(qpc, t0_buf);
     let t0 = mem_get64(t0_buf, 0);
@@ -24,7 +25,7 @@ fn main() -> int {
         while (j < 8) {
             let idx = i + j;
             let off = ((idx * 7919) % 1024) * 4096;
-            ring_prep_read(ring, "ring_data.bin", bufs + (j * 4096), off, 4096);
+            ring_prep_read_fd(ring, fd, bufs + (j * 4096), off, 4096);
             j += 1;
         }
         let done = ring_submit_wait(ring);
@@ -44,9 +45,10 @@ fn main() -> int {
     ffi_call1(qpc, t1_buf);
     let t1 = mem_get64(t1_buf, 0);
     let elapsed_us = ((t1 - t0) * 1000000) / freq;
+    ring_close_fd(fd);
     ring_close(ring);
 
-    print_str("ALTRON v74.0 Batched Ring I/O (1000 x 4KB = 4MB) | Bytes="); print_int(total_bytes);
+    print_str("ALTRON v75 Batched Ring I/O (ring_prep_read_fd, 1000 x 4KB = 4MB) | Bytes="); print_int(total_bytes);
     print_str(" | Checksum="); print_int(checksum);
     print_str(" | Time_us="); print_int(elapsed_us);
     print_str("\n");
