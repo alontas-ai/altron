@@ -1,0 +1,92 @@
+cap [no_net, no_exec];
+
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    let base = mmap_open_huge("mcp_100k.ndjson");
+    let sz = mmap_size();
+    if (base == 0 || sz <= 0) {
+        print_str("[ERROR] Could not mmap mcp_100k.ndjson\n");
+        return 1;
+    }
+
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+
+    let c_call = 0;
+    let c_list = 0;
+    let c_ping = 0;
+    let id_sum = 0;
+
+    let pos = 0;
+    while (pos < sz) {
+        // Parse "id":<num> and "method":"<m>" in one zero-copy pass
+        let line_id = 0;
+        let in_id = 0;
+        let m_kind = 0;
+        while (pos < sz) {
+            let ch = mem_get8(base, pos);
+            if (ch == 10) {
+                pos += 1;
+                break;
+            }
+            // Detect "id": (bytes: 34, 105, 100, 34, 58)
+            if (ch == 105 && pos + 3 < sz && mem_get8(base, pos + 1) == 100 && mem_get8(base, pos + 2) == 34 && mem_get8(base, pos + 3) == 58) {
+                let q = pos + 4;
+                let v = 0;
+                while (q < sz) {
+                    let d = mem_get8(base, q);
+                    if (d >= 48 && d <= 57) {
+                        v = v * 10 + (d - 48);
+                        q += 1;
+                    } else {
+                        break;
+                    }
+                }
+                line_id = v;
+                pos = q;
+                continue;
+            }
+            // Detect "method":" -> check first char + 7th char
+            // "tools/call" (t=116, c=99), "tools/list" (t=116, l=108), "ping" (p=112)
+            if (ch == 109 && pos + 15 < sz && mem_get8(base, pos + 1) == 101 && mem_get8(base, pos + 5) == 100 && mem_get8(base, pos + 7) == 58 && mem_get8(base, pos + 8) == 34) {
+                let m0 = mem_get8(base, pos + 9);
+                if (m0 == 112) {
+                    m_kind = 3; // ping
+                } else if (m0 == 116) {
+                    let m6 = mem_get8(base, pos + 15);
+                    if (m6 == 99) { m_kind = 1; }      // tools/call
+                    else if (m6 == 108) { m_kind = 2; } // tools/list
+                }
+                pos += 9;
+                continue;
+            }
+            pos += 1;
+        }
+        if (m_kind == 1) { c_call += 1; }
+        else if (m_kind == 2) { c_list += 1; }
+        else if (m_kind == 3) { c_ping += 1; }
+        id_sum = (id_sum + line_id) & 2147483647;
+    }
+
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+    let elapsed_us = ((t1 - t0) * 1000000) / freq;
+    mmap_close(base);
+
+    print_str("ALTRON v74.0 MCP JSON-RPC 2.0 Router (cap [no_net, no_exec] + mmap, 100K frames)\n");
+    print_str("  call="); print_int(c_call);
+    print_str(" list="); print_int(c_list);
+    print_str(" ping="); print_int(c_ping);
+    print_str(" | id_sum="); print_int(id_sum);
+    print_str(" | Time_us="); print_int(elapsed_us);
+    print_str("\n");
+    return 0;
+}

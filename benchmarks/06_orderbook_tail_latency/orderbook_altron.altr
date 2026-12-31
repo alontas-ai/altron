@@ -1,0 +1,80 @@
+import "std_region.altr";
+
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    let batches = 500;
+    let per_batch = 1000;
+    let lat_us = alloc(batches * 8);
+    let reg = region_begin(4096);
+
+    let checksum = 0;
+    let state = 1234567;
+    let b = 0;
+    while (b < batches) {
+        ffi_call1(qpc, t0_buf);
+        let t0 = mem_get64(t0_buf, 0);
+
+        let i = 0;
+        while (i < per_batch) {
+            let p = region_alloc(reg, 64);
+            state = (state * 1103515245 + 12345) & 2147483647;
+            let price = 10000 + (state & 1023);
+            let qty = 1 + ((state >> 10) & 255);
+            mem_set64(p, 0, price);
+            mem_set64(p, 1, qty);
+            let notional = mem_get64(p, 0) * mem_get64(p, 1);
+            checksum = (checksum + notional) & 2147483647;
+            region_reset(reg);
+            i += 1;
+        }
+
+        ffi_call1(qpc, t1_buf);
+        let t1 = mem_get64(t1_buf, 0);
+        let dt_us = ((t1 - t0) * 1000000) / freq;
+        mem_set64(lat_us, b, dt_us);
+        b += 1;
+    }
+
+    region_end(reg);
+
+    // Simple insertion sort on 500 samples for exact p50 / p99 / p99.9 / max
+    let k = 1;
+    while (k < batches) {
+        let key = mem_get64(lat_us, k);
+        let j = k - 1;
+        while (j >= 0 && mem_get64(lat_us, j) > key) {
+            mem_set64(lat_us, j + 1, mem_get64(lat_us, j));
+            j -= 1;
+        }
+        mem_set64(lat_us, j + 1, key);
+        k += 1;
+    }
+
+    let sum_us = 0;
+    let s = 0;
+    while (s < batches) {
+        sum_us += mem_get64(lat_us, s);
+        s += 1;
+    }
+
+    let p50 = mem_get64(lat_us, 250);
+    let p99 = mem_get64(lat_us, 495);
+    let p999 = mem_get64(lat_us, 499);
+
+    print_str("ALTRON v74.0 OrderBook (O(1) Linear Region, 500K alloc/reset cycles)\n");
+    print_str("  Checksum : "); print_int(checksum); print_str("\n");
+    print_str("  Total us : "); print_int(sum_us); print_str("\n");
+    print_str("  p50  us  : "); print_int(p50); print_str("\n");
+    print_str("  p99  us  : "); print_int(p99); print_str("\n");
+    print_str("  Max  us  : "); print_int(p999); print_str("\n");
+    return 0;
+}

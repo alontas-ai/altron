@@ -1,0 +1,48 @@
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    let base = mmap_open_huge("telemetry_10m.bin");
+    let sz = mmap_size();
+    if (base == 0 || sz <= 0) {
+        print_str("[ERROR] Could not mmap telemetry_10m.bin\n");
+        return 1;
+    }
+    let n = sz / 16;
+
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+
+    let mn: f64 = 1000000.0;
+    let mx: f64 = -1000000.0;
+    let sum: f64 = 0.0;
+    let ptr = base;
+    let end = base + sz;
+    while (ptr < end) {
+        let t: f64 = mem_get_f64(ptr, 8);
+        mn = f64_min(mn, t);
+        mx = f64_max(mx, t);
+        sum += t;
+        ptr += 16;
+    }
+
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+    let elapsed_us = ((t1 - t0) * 1000000) / freq;
+    let mean: f64 = sum / f64_from_i64(n);
+    mmap_close(base);
+
+    print_str("ALTRON v74.0 1BRC-Style 10M-Row Scan (160 MB, mmap + Dual-Bank XMM)\n");
+    print_str("  Min="); print_f64(mn);
+    print_str(" Max="); print_f64(mx);
+    print_str(" Mean="); print_f64(mean);
+    print_str(" | Time_us="); print_int(elapsed_us);
+    print_str("\n");
+    return 0;
+}

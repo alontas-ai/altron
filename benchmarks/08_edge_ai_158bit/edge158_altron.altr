@@ -1,0 +1,64 @@
+cap [no_net, no_fs, no_exec];
+
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    let dim = 512;
+    let total_w = dim * dim;
+    let weights = alloc(total_w);
+    let acts = alloc(dim * 8);
+
+    // Deterministic ternary weights encoded as: 0 -> -1, 1 -> 0, 2 -> +1
+    let st = 424242;
+    let i = 0;
+    while (i < total_w) {
+        st = (st * 1103515245 + 12345) & 2147483647;
+        mem_set8(weights, i, (st >> 16) % 3);
+        i += 1;
+    }
+    let j = 0;
+    while (j < dim) {
+        mem_set64(acts, j, ((j * 17) % 127) - 63);
+        j += 1;
+    }
+
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+
+    let checksum = 0;
+    let rep = 0;
+    while (rep < 100) {
+        let r = 0;
+        while (r < dim) {
+            let acc = 0;
+            let row_off = r * dim;
+            let c = 0;
+            while (c < dim) {
+                let w = mem_get8(weights, row_off + c);
+                let x = mem_get64(acts, c);
+                if (w == 2) { acc += x; }
+                else if (w == 0) { acc -= x; }
+                c += 1;
+            }
+            checksum = (checksum + acc) & 2147483647;
+            r += 1;
+        }
+        rep += 1;
+    }
+
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+    let elapsed_ms = ((t1 - t0) * 1000) / freq;
+
+    print_str("ALTRON v74.0 1.58-bit Edge AI (512x512 x 100 = 26.2M ternary MACs)\n");
+    print_str("  Checksum : "); print_int(checksum); print_str("\n");
+    print_str("  Time ms  : "); print_int(elapsed_ms); print_str("\n");
+    return 0;
+}
