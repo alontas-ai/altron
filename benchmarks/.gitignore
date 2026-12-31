@@ -1,7 +1,9 @@
-﻿*.bin
+*.bin
 *.exe
 *.obj
 *.pdb
 target/
 __pycache__/
 prompts_*.txt
+*.ndjson
+*.log

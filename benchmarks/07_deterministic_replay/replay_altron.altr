@@ -1,0 +1,41 @@
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+
+    let seed = sim_seed();
+    let balance = 1000000;
+    let hash = 0;
+    let steps = 100000;
+    let i = 0;
+    while (i < steps) {
+        let r = sim_rand();
+        let dt = 1 + (r & 15);
+        sim_step(dt);
+        let delta = ((r >> 4) & 511) - 256;
+        balance += delta;
+        let now = sim_now_ms();
+        hash = ((hash * 31) + (balance ^ now)) & 2147483647;
+        i += 1;
+    }
+
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+    let elapsed_us = ((t1 - t0) * 1000000) / freq;
+
+    print_str("SEED="); print_int(seed);
+    print_str(" | SIM_NOW_MS="); print_int(sim_now_ms());
+    print_str(" | BALANCE="); print_int(balance);
+    print_str(" | HASH="); print_int(hash);
+    print_str(" | TIME_US="); print_int(elapsed_us);
+    print_str("\n");
+    return 0;
+}
