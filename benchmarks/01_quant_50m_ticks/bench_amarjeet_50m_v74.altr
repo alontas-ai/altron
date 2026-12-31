@@ -1,0 +1,137 @@
+// ============================================================================
+// ALTRON Engine v74.0 ("Next-Level Core": Zero-Copy mmap + Dual-Bank XMM f64)
+// Benchmark #01: Amarjeet 50M L2 Quant Tick Stream (3.2 GB / 64-byte ticks)
+// Exact Layout:
+//   0: ts_ms(u64) | 8: token_id(u32) | 12: flags(u32) | 16: ltp(f64)
+//  24: bid1(f64)  | 32: ask1(f64)    | 40: bid_qty1(u32) | 44: ask_qty1(u32)
+//  48: volume(u64)| 56: oi(u64)
+// 100% Self-Contained | 0% LLVM | 0% libc | Cold Compile ~6 ms
+// ============================================================================
+
+fn bench_init() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    arr_set(0, ffi_sym(k32, "GetTickCount64"));
+    arr_set(1, ffi_sym(k32, "GetCommandLineA"));
+    return 0;
+}
+
+fn now_ms() -> int {
+    let f = arr_get(0);
+    if (f == 0) { return 0; }
+    return ffi_call0(f);
+}
+
+fn get_arg1() -> str {
+    let gcl = arr_get(1);
+    if (gcl == 0) { return ""; }
+    let s = ffi_call0(gcl);
+    if (s == 0) { return ""; }
+    let n = str_len(s);
+    let i = 0;
+    while (i < n && (mem_get8(s, i) == 32 || mem_get8(s, i) == 9)) { i += 1; }
+    if (i < n && mem_get8(s, i) == 34) {
+        i += 1;
+        while (i < n && mem_get8(s, i) != 34) { i += 1; }
+        if (i < n) { i += 1; }
+    } else {
+        while (i < n && mem_get8(s, i) != 32 && mem_get8(s, i) != 9) { i += 1; }
+    }
+    while (i < n && (mem_get8(s, i) == 32 || mem_get8(s, i) == 9)) { i += 1; }
+    if (i >= n) { return ""; }
+    let st = i;
+    let en = i;
+    if (mem_get8(s, i) == 34) {
+        st = i + 1;
+        en = st;
+        while (en < n && mem_get8(s, en) != 34) { en += 1; }
+    } else {
+        while (en < n && mem_get8(s, en) != 32 && mem_get8(s, en) != 9) { en += 1; }
+    }
+    let ln = en - st;
+    if (ln <= 0) { return ""; }
+    let out = alloc(ln + 1);
+    for (let k = 0; k < ln; k += 1) { mem_set8(out, k, mem_get8(s, st + k)); }
+    mem_set8(out, ln, 0);
+    return out;
+}
+
+// 0-Spill Dual-Bank XMM-Native Hot Kernel (Exact 10 XMM6-XMM15 Registers, 0 Spills!)
+fn hot_quant_kernel(cur: int, end: int, out_buf: int, ema: f64) -> int {
+    let spread_sum: f64 = 0.0;
+    let max_spread: f64 = 0.0;
+    let imb_sum: f64 = 0.0;
+    let alpha: f64 = 0.09523809523809523;
+    let one_m_alpha: f64 = 0.9047619047619048;
+    let bid: f64 = 0.0;
+    let ask: f64 = 0.0;
+    let bv: f64 = 0.0;
+    let av: f64 = 0.0;
+
+    while (cur < end) {
+        prefetcht0(cur + 3072);
+        bid = mem_get_f64(cur, 16); // ltp first (reuses XMM12 -> 0 spills!)
+        ema *= one_m_alpha;
+        ema += alpha * bid;
+
+        bid = mem_get_f64(cur, 24);
+        ask = mem_get_f64(cur, 32);
+        bv = f64_from_i64(mem_get_u32(cur, 40));
+        av = f64_from_i64(mem_get_u32(cur, 44));
+
+        ask -= bid;
+        spread_sum += ask;
+        max_spread = f64_max(max_spread, ask);
+        imb_sum += (bv - av) / (bv + av);
+
+        cur += 64;
+    }
+
+    mem_set64(out_buf, 0, ema);
+    mem_set64(out_buf, 1, spread_sum);
+    mem_set64(out_buf, 2, max_spread);
+    mem_set64(out_buf, 3, imb_sum);
+    return 0;
+}
+
+fn run_quant_bench(path: str) -> int {
+    let base = mmap_open_huge(path);
+    let fsz = mmap_size();
+    if (base == 0 || fsz < 64) {
+        print_str("[ERROR] Could not mmap tick file: ");
+        print_str(path);
+        print_str(" (base="); print_int(base); print_str(", fsz="); print_int(fsz); print_str(")\n");
+        return 1;
+    }
+    let n_ticks = fsz / 64;
+    let end = base + n_ticks * 64;
+    let res = alloc(64);
+    let ema0: f64 = mem_get_f64(base, 16);
+
+    let t0 = now_ms();
+    hot_quant_kernel(base, end, res, ema0);
+    let elapsed_ms = now_ms() - t0;
+
+    let ema: f64 = mem_get_f64(res, 0);
+    let spread_sum: f64 = mem_get_f64(res, 8);
+    let max_spread: f64 = mem_get_f64(res, 16);
+    let imb_sum: f64 = mem_get_f64(res, 24);
+    let mean_spread: f64 = spread_sum / f64_from_i64(n_ticks);
+    mmap_close(base);
+
+    print_str("=== ALTRON Engine v74.0 (Zero-Copy mmap + Dual-Bank XMM f64) ===\n");
+    print_str("Ticks       : "); print_int(n_ticks); print_str(" ("); print_int(fsz / 1048576); print_str(" MB)\n");
+    print_str("Exec Time   : "); print_int(elapsed_ms); print_str(" ms\n");
+    print_str("Final EMA   : "); print_f64(ema); print_str("\n");
+    print_str("Mean Spread : "); print_f64(mean_spread); print_str(" (Max: "); print_f64(max_spread); print_str(")\n");
+    print_str("Imb Sum     : "); print_f64(imb_sum); print_str("\n");
+    return 0;
+}
+
+fn main() -> int {
+    bench_init();
+    let path = get_arg1();
+    if (str_len(path) == 0) {
+        path = "ticks_50m.bin";
+    }
+    return run_quant_bench(path);
+}
