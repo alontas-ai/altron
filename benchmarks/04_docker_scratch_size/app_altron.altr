@@ -1,0 +1,6 @@
+cap [no_net, no_fs, no_exec];
+
+fn main() {
+    print_str("ALTRON-SCRATCH-OK\n");
+    return 0;
+}
