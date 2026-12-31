@@ -1,0 +1,6 @@
+cap [no_net, no_fs, no_exec];
+
+fn main() -> int {
+    print_str("ALTRON-LINUX-ELF64-STATIC-OK\n");
+    return 0;
+}

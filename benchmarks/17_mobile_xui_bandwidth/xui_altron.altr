@@ -1,0 +1,47 @@
+cap [no_net, no_fs, no_exec];
+
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    // 100,000 compact XUI binary frames (32 bytes each = 3.2 MB wire payload)
+    let n = 100000;
+    let buf = alloc(n * 32);
+
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+
+    let checksum = 0;
+    let i = 0;
+    while (i < n) {
+        let base = buf + (i * 32);
+        let wid = i + 1;
+        let x = (i * 13) & 1023;
+        let y = (i * 29) & 1023;
+        let w = 120 + (i & 255);
+        let h = 44 + (i & 63);
+        let color = 16733952 + (i & 255);
+        mem_set64(base, 0, wid + (x << 32));
+        mem_set64(base, 1, y + (w << 32));
+        mem_set64(base, 2, h + (color << 32));
+        mem_set64(base, 3, 1); // visible=1
+        checksum = (checksum + wid + x + y + w + h) & 2147483647;
+        i += 1;
+    }
+
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+    let us = ((t1 - t0) * 1000000) / freq;
+
+    print_str("ALTRON v74.0 XUI Compact Binary Frames (100K frames) | WireBytes="); print_int(n * 32);
+    print_str(" | Checksum="); print_int(checksum);
+    print_str(" | Time_us="); print_int(us);
+    print_str("\n");
+    return 0;
+}

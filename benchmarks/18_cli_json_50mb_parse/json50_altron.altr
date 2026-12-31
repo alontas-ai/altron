@@ -1,0 +1,70 @@
+cap [no_net, no_exec];
+
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    let base = mmap_open_huge("events_50mb.ndjson");
+    let sz = mmap_size();
+    if (base == 0 || sz <= 0) {
+        print_str("[ERROR] Could not mmap events_50mb.ndjson\n");
+        return 1;
+    }
+
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+
+    let cnt = 0;
+    let lat_sum = 0;
+    let max_lat = 0;
+    let pos = 0;
+    while (pos < sz) {
+        // Find "latency": (l=108, a=97, t=116, ..., y=121, "=34, :=58)
+        let v = 0;
+        while (pos < sz) {
+            let ch = mem_get8(base, pos);
+            if (ch == 10) {
+                pos += 1;
+                break;
+            }
+            if (ch == 108 && pos + 8 < sz && mem_get8(base, pos + 1) == 97 && mem_get8(base, pos + 6) == 121 && mem_get8(base, pos + 8) == 58) {
+                let q = pos + 9;
+                let num = 0;
+                while (q < sz) {
+                    let d = mem_get8(base, q);
+                    if (d >= 48 && d <= 57) {
+                        num = num * 10 + (d - 48);
+                        q += 1;
+                    } else {
+                        break;
+                    }
+                }
+                v = num;
+                pos = q;
+                continue;
+            }
+            pos += 1;
+        }
+        cnt += 1;
+        lat_sum += v;
+        if (v > max_lat) { max_lat = v; }
+    }
+
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+    let us = ((t1 - t0) * 1000000) / freq;
+    mmap_close(base);
+
+    print_str("ALTRON v74.0 50MB JSON Scan (cap [no_net, no_exec] + mmap) | Cnt="); print_int(cnt);
+    print_str(" | Sum="); print_int(lat_sum);
+    print_str(" | Max="); print_int(max_lat);
+    print_str(" | Time_us="); print_int(us);
+    print_str("\n");
+    return 0;
+}

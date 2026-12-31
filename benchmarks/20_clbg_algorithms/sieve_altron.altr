@@ -1,0 +1,47 @@
+cap [no_net, no_fs, no_exec];
+
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    // Classic CLBG-style Sieve of Eratosthenes (N = 10,000,000 -> exact 664,579 primes)
+    let limit = 10000000;
+    let flags = alloc(limit + 1);
+
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+
+    let i = 2;
+    while (i * i <= limit) {
+        if (mem_get8(flags, i) == 0) {
+            let m = i * i;
+            while (m <= limit) {
+                mem_set8(flags, m, 1);
+                m += i;
+            }
+        }
+        i += 1;
+    }
+
+    let primes = 0;
+    let k = 2;
+    while (k <= limit) {
+        if (mem_get8(flags, k) == 0) { primes += 1; }
+        k += 1;
+    }
+
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+    let us = ((t1 - t0) * 1000000) / freq;
+
+    print_str("ALTRON v74.0 CLBG Sieve (N=10M) | Primes="); print_int(primes);
+    print_str(" | Time_us="); print_int(us);
+    print_str("\n");
+    return 0;
+}
