@@ -1,0 +1,53 @@
+cap [no_net, no_fs, no_exec];
+
+ct fn ct_verify_token(secret_tok, user_tok) {
+    secret let s = secret_tok;
+    let diff = s ^ user_tok;
+    let is_zero = 0;
+    let res = ct_select(diff, 0, 1);
+    return res;
+}
+
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    let t2_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    let key = 987654321;
+
+    // 500,000 matching verifications
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+    let ok_hits = 0;
+    let i = 0;
+    while (i < 500000) {
+        ok_hits += ct_verify_token(key, key);
+        i += 1;
+    }
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+
+    // 500,000 mismatching verifications
+    let bad_hits = 0;
+    let j = 0;
+    while (j < 500000) {
+        bad_hits += ct_verify_token(key, key ^ (j + 1));
+        j += 1;
+    }
+    ffi_call1(qpc, t2_buf);
+    let t2 = mem_get64(t2_buf, 0);
+
+    let match_us = ((t1 - t0) * 1000000) / freq;
+    let mismatch_us = ((t2 - t1) * 1000000) / freq;
+
+    print_str("ALTRON v74.0 Constant-Time Crypto (ct fn + secret let, 1M checks)\n");
+    print_str("  Match(500K): hits="); print_int(ok_hits); print_str(" time_us="); print_int(match_us); print_str("\n");
+    print_str("  Mismatch(500K): hits="); print_int(bad_hits); print_str(" time_us="); print_int(mismatch_us); print_str("\n");
+    return 0;
+}

@@ -1,0 +1,48 @@
+cap [no_net, no_exec];
+
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    let base = mmap_open_huge("cloud_logs_500k.txt");
+    let sz = mmap_size();
+    if (base == 0 || sz <= 0) {
+        print_str("[ERROR] Could not mmap cloud_logs_500k.txt\n");
+        return 1;
+    }
+
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+
+    let total = 0;
+    let errors = 0;
+    let pos = 0;
+    while (pos < sz) {
+        // Line format has level at offset +21 ("ERROR" -> E=69, R=82)
+        if (pos + 25 < sz && mem_get8(base, pos + 21) == 69 && mem_get8(base, pos + 22) == 82 && mem_get8(base, pos + 25) == 82) {
+            errors += 1;
+        }
+        total += 1;
+        while (pos < sz && mem_get8(base, pos) != 10) {
+            pos += 1;
+        }
+        pos += 1;
+    }
+
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+    let elapsed_us = ((t1 - t0) * 1000000) / freq;
+    mmap_close(base);
+
+    print_str("ALTRON v74.0 Cloud Log Filter (cap [no_net, no_exec] + mmap, 500K lines) | Total="); print_int(total);
+    print_str(" | Errors="); print_int(errors);
+    print_str(" | Time_us="); print_int(elapsed_us);
+    print_str("\n");
+    return 0;
+}

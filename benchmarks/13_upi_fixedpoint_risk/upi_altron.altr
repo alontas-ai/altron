@@ -1,0 +1,43 @@
+cap [no_net, no_fs, no_exec];
+
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+
+    let st = 777123;
+    let flagged = 0;
+    let paise_sum = 0;
+    let i = 0;
+    while (i < 1000000) {
+        st = (st * 1103515245 + 12345) & 2147483647;
+        let amt_paise = 100 + (st % 5000000); // Rs 1 to Rs 50,000
+        let velocity = (st >> 8) & 31;
+        let merchant_risk = (st >> 13) & 15;
+        let score = 0;
+        if (amt_paise > 2500000) { score += 40; }
+        if (velocity > 20) { score += 35; }
+        if (merchant_risk >= 12) { score += 30; }
+        if (score >= 70) { flagged += 1; }
+        paise_sum = (paise_sum + amt_paise) & 2147483647;
+        i += 1;
+    }
+
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+    let elapsed_us = ((t1 - t0) * 1000000) / freq;
+
+    print_str("ALTRON v74.0 UPI Risk Engine (1M txns, cap [no_net,no_fs,no_exec]) | Flagged="); print_int(flagged);
+    print_str(" | PaiseHash="); print_int(paise_sum);
+    print_str(" | Time_us="); print_int(elapsed_us);
+    print_str("\n");
+    return 0;
+}

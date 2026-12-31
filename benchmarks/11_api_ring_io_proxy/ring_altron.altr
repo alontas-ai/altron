@@ -1,0 +1,54 @@
+import "std_ring_io.altr";
+
+fn main() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    let qpf = ffi_sym(k32, "QueryPerformanceFrequency");
+    let qpc = ffi_sym(k32, "QueryPerformanceCounter");
+    let freq_buf = alloc(16);
+    let t0_buf = alloc(16);
+    let t1_buf = alloc(16);
+    ffi_call1(qpf, freq_buf);
+    let freq = mem_get64(freq_buf, 0);
+
+    let ring = ring_create(16);
+    let bufs = alloc(8 * 4096);
+
+    ffi_call1(qpc, t0_buf);
+    let t0 = mem_get64(t0_buf, 0);
+
+    let checksum = 0;
+    let total_bytes = 0;
+    let i = 0;
+    while (i < 1000) {
+        let j = 0;
+        while (j < 8) {
+            let idx = i + j;
+            let off = ((idx * 7919) % 1024) * 4096;
+            ring_prep_read(ring, "ring_data.bin", bufs + (j * 4096), off, 4096);
+            j += 1;
+        }
+        let done = ring_submit_wait(ring);
+        let k = 0;
+        while (k < done) {
+            total_bytes += ring_cqe_bytes(ring, k);
+            let p = bufs + (k * 4096);
+            let b0 = mem_get8(p, 0);
+            let b1 = mem_get8(p, 2048);
+            let b2 = mem_get8(p, 4095);
+            checksum = (checksum + b0 + b1 + b2) & 2147483647;
+            k += 1;
+        }
+        i += 8;
+    }
+
+    ffi_call1(qpc, t1_buf);
+    let t1 = mem_get64(t1_buf, 0);
+    let elapsed_us = ((t1 - t0) * 1000000) / freq;
+    ring_close(ring);
+
+    print_str("ALTRON v74.0 Batched Ring I/O (1000 x 4KB = 4MB) | Bytes="); print_int(total_bytes);
+    print_str(" | Checksum="); print_int(checksum);
+    print_str(" | Time_us="); print_int(elapsed_us);
+    print_str("\n");
+    return 0;
+}
