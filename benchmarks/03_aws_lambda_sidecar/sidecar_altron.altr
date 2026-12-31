@@ -1,0 +1,104 @@
+// Benchmark #03: ALTRON v74.0 Native AWS Lambda / AI-Agent Guardrail Sidecar
+// Zero-Copy mmap_open_huge + 0% LLVM + 0% libc + Compile-Time cap [no_net, no_exec]
+
+cap [no_net, no_exec];
+
+fn bench_init() -> int {
+    let k32 = ffi_load("kernel32.dll");
+    arr_set(0, ffi_sym(k32, "GetTickCount64"));
+    return 0;
+}
+
+fn now_ms() -> int {
+    let f = arr_get(0);
+    if (f == 0) { return 0; }
+    return ffi_call0(f);
+}
+
+fn match_aws_secret(buf: int, pos: int, limit: int) -> int {
+    if (pos + 10 > limit) { return 0; }
+    if (mem_get8(buf, pos) != 65) { return 0; }
+    if (mem_get8(buf, pos + 1) != 87) { return 0; }
+    if (mem_get8(buf, pos + 2) != 83) { return 0; }
+    if (mem_get8(buf, pos + 3) != 95) { return 0; }
+    if (mem_get8(buf, pos + 4) != 83) { return 0; }
+    if (mem_get8(buf, pos + 5) != 69) { return 0; }
+    if (mem_get8(buf, pos + 6) != 67) { return 0; }
+    if (mem_get8(buf, pos + 7) != 82) { return 0; }
+    if (mem_get8(buf, pos + 8) != 69) { return 0; }
+    if (mem_get8(buf, pos + 9) != 84) { return 0; }
+    return 1;
+}
+
+fn match_rm_rf(buf: int, pos: int, limit: int) -> int {
+    if (pos + 6 > limit) { return 0; }
+    if (mem_get8(buf, pos) != 114) { return 0; }
+    if (mem_get8(buf, pos + 1) != 109) { return 0; }
+    if (mem_get8(buf, pos + 2) != 32) { return 0; }
+    if (mem_get8(buf, pos + 3) != 45) { return 0; }
+    if (mem_get8(buf, pos + 4) != 114) { return 0; }
+    if (mem_get8(buf, pos + 5) != 102) { return 0; }
+    return 1;
+}
+
+fn match_pipe_bash(buf: int, pos: int, limit: int) -> int {
+    if (pos + 6 > limit) { return 0; }
+    if (mem_get8(buf, pos) != 124) { return 0; }
+    if (mem_get8(buf, pos + 1) != 32) { return 0; }
+    if (mem_get8(buf, pos + 2) != 98) { return 0; }
+    if (mem_get8(buf, pos + 3) != 97) { return 0; }
+    if (mem_get8(buf, pos + 4) != 115) { return 0; }
+    if (mem_get8(buf, pos + 5) != 104) { return 0; }
+    return 1;
+}
+
+fn main() -> int {
+    bench_init();
+    let t0 = now_ms();
+    let buf = mmap_open_huge("prompts_100k.txt");
+    let fsz = mmap_size();
+    if (buf == 0 || fsz <= 0) {
+        print_str("[ERROR] Could not mmap prompts_100k.txt\n");
+        return 1;
+    }
+
+    let total = 0;
+    let allowed = 0;
+    let blocked = 0;
+    let line_bad = 0;
+    let i = 0;
+
+    while (i < fsz) {
+        let c = mem_get8(buf, i);
+        if (c == 10) {
+            total += 1;
+            if (line_bad != 0) {
+                blocked += 1;
+            } else {
+                allowed += 1;
+            }
+            line_bad = 0;
+        } else {
+            if (line_bad == 0) {
+                if (c == 65) {
+                    if (match_aws_secret(buf, i, fsz) != 0) { line_bad = 1; }
+                } else if (c == 114) {
+                    if (match_rm_rf(buf, i, fsz) != 0) { line_bad = 1; }
+                } else if (c == 124) {
+                    if (match_pipe_bash(buf, i, fsz) != 0) { line_bad = 1; }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let dt = now_ms() - t0;
+    mmap_close(buf);
+
+    print_str("ALTRON v74.0 Guardrail Sidecar (cap [no_net, no_exec])\n");
+    print_str("  Requests : "); print_int(total); print_str("\n");
+    print_str("  Allowed  : "); print_int(allowed); print_str("\n");
+    print_str("  Blocked  : "); print_int(blocked); print_str("\n");
+    print_str("  Time     : "); print_int(dt); print_str(" ms\n");
+    return 0;
+}

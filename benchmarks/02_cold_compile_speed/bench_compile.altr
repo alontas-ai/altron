@@ -1,0 +1,70 @@
+// Benchmark #02: CI/CD Cold Compile Speed (50 Functions, Real Native x86-64 Codegen)
+// ALTRON Engine v74.0 (0% LLVM, 0% libc)
+
+fn f01(x: int) -> int { return (x * 3 + 7) ^ (x >> 1); }
+fn f02(x: int) -> int { return (x * 5 + 11) ^ (x >> 2); }
+fn f03(x: int) -> int { return (x * 7 + 13) ^ (x >> 1); }
+fn f04(x: int) -> int { return (x * 11 + 17) ^ (x >> 3); }
+fn f05(x: int) -> int { return (x * 13 + 19) ^ (x >> 1); }
+fn f06(x: int) -> int { return (x * 17 + 23) ^ (x >> 2); }
+fn f07(x: int) -> int { return (x * 19 + 29) ^ (x >> 1); }
+fn f08(x: int) -> int { return (x * 23 + 31) ^ (x >> 3); }
+fn f09(x: int) -> int { return (x * 29 + 37) ^ (x >> 1); }
+fn f10(x: int) -> int { return (x * 31 + 41) ^ (x >> 2); }
+
+fn f11(x: int) -> int { return f01(x) + f02(x + 1); }
+fn f12(x: int) -> int { return f03(x) + f04(x + 2); }
+fn f13(x: int) -> int { return f05(x) + f06(x + 3); }
+fn f14(x: int) -> int { return f07(x) + f08(x + 4); }
+fn f15(x: int) -> int { return f09(x) + f10(x + 5); }
+fn f16(x: int) -> int { return f11(x) ^ f12(x + 1); }
+fn f17(x: int) -> int { return f13(x) ^ f14(x + 2); }
+fn f18(x: int) -> int { return f15(x) ^ f11(x + 3); }
+fn f19(x: int) -> int { return f16(x) + f17(x + 4); }
+fn f20(x: int) -> int { return f18(x) + f19(x + 5); }
+
+fn f21(x: int) -> int { let s = 0; let i = 0; while (i < 8) { s += f01(x + i); i += 1; } return s; }
+fn f22(x: int) -> int { let s = 0; let i = 0; while (i < 8) { s += f02(x + i); i += 1; } return s; }
+fn f23(x: int) -> int { let s = 0; let i = 0; while (i < 8) { s += f03(x + i); i += 1; } return s; }
+fn f24(x: int) -> int { let s = 0; let i = 0; while (i < 8) { s += f04(x + i); i += 1; } return s; }
+fn f25(x: int) -> int { let s = 0; let i = 0; while (i < 8) { s += f05(x + i); i += 1; } return s; }
+fn f26(x: int) -> int { let s = 0; let i = 0; while (i < 8) { s += f06(x + i); i += 1; } return s; }
+fn f27(x: int) -> int { let s = 0; let i = 0; while (i < 8) { s += f07(x + i); i += 1; } return s; }
+fn f28(x: int) -> int { let s = 0; let i = 0; while (i < 8) { s += f08(x + i); i += 1; } return s; }
+fn f29(x: int) -> int { let s = 0; let i = 0; while (i < 8) { s += f09(x + i); i += 1; } return s; }
+fn f30(x: int) -> int { let s = 0; let i = 0; while (i < 8) { s += f10(x + i); i += 1; } return s; }
+
+fn f31(x: int) -> int { if ((x & 1) == 0) { return f21(x) + f22(x); } return f23(x) + f24(x); }
+fn f32(x: int) -> int { if ((x & 2) == 0) { return f25(x) + f26(x); } return f27(x) + f28(x); }
+fn f33(x: int) -> int { if ((x & 4) == 0) { return f29(x) + f30(x); } return f21(x) ^ f30(x); }
+fn f34(x: int) -> int { return f31(x) + f32(x + 1); }
+fn f35(x: int) -> int { return f32(x) + f33(x + 2); }
+fn f36(x: int) -> int { return f33(x) + f31(x + 3); }
+fn f37(x: int) -> int { return f34(x) ^ f35(x + 1); }
+fn f38(x: int) -> int { return f35(x) ^ f36(x + 2); }
+fn f39(x: int) -> int { return f36(x) ^ f34(x + 3); }
+fn f40(x: int) -> int { return f37(x) + f38(x) + f39(x); }
+
+fn f41(x: int) -> int { return f40(x) + f20(x + 1); }
+fn f42(x: int) -> int { return f41(x) ^ f19(x + 2); }
+fn f43(x: int) -> int { return f42(x) + f18(x + 3); }
+fn f44(x: int) -> int { return f43(x) ^ f17(x + 4); }
+fn f45(x: int) -> int { return f44(x) + f16(x + 5); }
+fn f46(x: int) -> int { return f45(x) ^ f15(x + 6); }
+fn f47(x: int) -> int { return f46(x) + f14(x + 7); }
+fn f48(x: int) -> int { return f47(x) ^ f13(x + 8); }
+fn f49(x: int) -> int { return f48(x) + f12(x + 9); }
+fn f50(x: int) -> int { return f49(x) ^ f11(x + 10); }
+
+fn main() -> int {
+    let acc = 0;
+    let i = 0;
+    while (i < 1000) {
+        acc += f50(i);
+        i += 1;
+    }
+    print_str("ALTRON v74.0 Checksum: ");
+    print_int(acc);
+    print_str("\n");
+    return 0;
+}
